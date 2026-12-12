@@ -95,6 +95,8 @@ use JobSearch\Domain\Scoring\ScoringApi;
 use JobSearch\Infrastructure\Scoring\LocalDevAiScoring;
 use JobSearch\Infrastructure\Scoring\LocalDevAiSideGigScoring;
 use JobSearch\Application\SideGig\FetchSideGigs;
+use JobSearch\Application\SideGig\GenerateSideGigReply;
+use JobSearch\Application\SideGig\PrepareSideGigReply;
 use JobSearch\Application\SideGig\ScoreSideGigs;
 use JobSearch\Application\SideGig\SideGigAssessmentStore;
 use JobSearch\Application\SideGig\SideGigOfferStore;
@@ -166,6 +168,7 @@ final class HhCli
             'score-ten' => $this->scoreTenCatchup($args[0] ?? ''),
             'sidegigs-search' => $this->sidegigsSearch($args[0] ?? ''),
             'sidegigs-score' => $this->sidegigsScore($args[0] ?? '20'),
+            'sidegigs-prepare' => $this->sidegigsPrepare($args[0] ?? '50'),
             'help', '-h', '--help', '' => $this->help(),
             default => $this->unknown($command),
         };
@@ -188,6 +191,7 @@ Commands:
   score-ten [resumeId]       догон DevAI (без Playwright; пусто = все резюме из кеша)
   sidegigs-search [profileId] поиск подработок HH (PROJECT/PART+REMOTE); пусто = все профили
   sidegigs-score [limit]     DevAI: без оценки + heuristic fallback → js2_cache
+  sidegigs-prepare [limit]   DevAI: черновики писем для APPLY/MAYBE без draft
   refresh                    UI-job: account+city+resumes+texts
   job-set-city <Город>       UI-job: смена города
   vacancies [shallow|full] [resumeId]
@@ -1214,6 +1218,62 @@ TXT;
                         'step' => 'sidegigs_score',
                         'ok' => null,
                         'message' => sprintf('Оценка %d/%d · %s', $i, $total, $id),
+                        'pid' => getmypid(),
+                    ]);
+                },
+            );
+            $status->write([
+                'state' => 'done',
+                'step' => 'done',
+                'ok' => !empty($result['ok']),
+                'message' => (string) ($result['message'] ?? ''),
+                'pid' => getmypid(),
+            ]);
+            (new JsonStdoutView())->render($result);
+
+            return !empty($result['ok']) ? 0 : 4;
+        } catch (\Throwable $e) {
+            $status->write([
+                'state' => 'done',
+                'step' => 'error',
+                'ok' => false,
+                'message' => $e->getMessage(),
+                'pid' => getmypid(),
+            ]);
+            fwrite(STDERR, $e->getMessage() . "\n");
+
+            return 1;
+        }
+    }
+
+    /** Черновики писем APPLY/MAYBE без draft → DevAI (отправка до D7 выкл.). */
+    private function sidegigsPrepare(string $limitRaw): int
+    {
+        $limit = ctype_digit(trim($limitRaw)) ? (int) trim($limitRaw) : 50;
+        $status = $this->jobStatus();
+        $status->write([
+            'state' => 'running',
+            'step' => 'sidegigs_prepare',
+            'ok' => null,
+            'message' => 'Готовим черновики подработок…',
+            'pid' => getmypid(),
+        ]);
+        try {
+            $cache = $this->cache();
+            $uc = new PrepareSideGigReply(
+                new SideGigOfferStore($cache),
+                new SideGigAssessmentStore($cache),
+                $cache,
+                GenerateSideGigReply::fromConfig($this->config(), $this->root),
+            );
+            $result = $uc->prepareMissing(
+                $limit,
+                static function (int $i, int $total, string $id) use ($status): void {
+                    $status->write([
+                        'state' => 'running',
+                        'step' => 'sidegigs_prepare',
+                        'ok' => null,
+                        'message' => sprintf('Черновик %d/%d · %s', $i, $total, $id),
                         'pid' => getmypid(),
                     ]);
                 },

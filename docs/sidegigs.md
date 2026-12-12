@@ -25,9 +25,12 @@
 php bin/hh.php sidegigs-search pm_delivery
 php bin/hh.php sidegigs-search          # все профили
 php bin/hh.php sidegigs-score 20
+php bin/hh.php sidegigs-prepare 50      # черновики APPLY/MAYBE без письма
 ```
 
 «Оценить» / `sidegigs-score` берёт **без DevAI**: нет записи или только heuristic fallback. Уже прошедшие DevAI не трогает (пока без `force`). Вкладка «Без оценки» — то же множество.
+
+«Черновики писем» / `sidegigs-prepare` — DevAI-текст для **APPLY/MAYBE** без `reply_draft` (SKIP не трогает). По одной карточке — «Подготовить отклик».
 
 UI: [http://127.0.0.1:8888/?page=sidegigs](http://127.0.0.1:8888/?page=sidegigs).
 

@@ -39,6 +39,7 @@ declare(strict_types=1);
  *   schedule-once | schedule-status | schedule-stop
  *   sidegigs-search [profileId]  подработки HH (PROJECT/PART+REMOTE)
  *   sidegigs-score [limit]       DevAI: без оценки + heuristic → js2_cache
+ *   sidegigs-prepare [limit]     DevAI: черновики для APPLY/MAYBE без письма
  *   devai-quota-watch [--force]  ручная проверка Codex (как при падении scoring)
  *
  * npm: `npm run hh -- <command> …` или короткие скрипты `hh:me`, `hh:browser:login`, …

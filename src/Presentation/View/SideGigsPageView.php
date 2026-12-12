@@ -131,6 +131,7 @@ final class SideGigsPageView implements View
     <button class="btn btn-sm" type="submit">Искать на HH</button>
   </form>
   <a class="btn btn-sm btn-secondary" href="/?busy=sidegigs_score&amp;return=sidegigs">Оценить</a>
+  <a class="btn btn-sm btn-secondary" href="/?busy=sidegigs_prepare&amp;limit=50&amp;return=sidegigs">Черновики писем</a>
 </div>';
     }
 

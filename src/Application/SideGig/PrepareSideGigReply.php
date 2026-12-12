@@ -15,12 +15,96 @@ final class PrepareSideGigReply
 {
     public const DRAFTS_KEY = 'sidegigs_reply_drafts';
 
+    /** @var list<string> */
+    private const DRAFT_RECOMMENDATIONS = ['APPLY', 'MAYBE'];
+
     public function __construct(
         private readonly SideGigOfferStore $offers,
         private readonly SideGigAssessmentStore $assessments,
         private readonly Cache $cache,
         private readonly ?GenerateSideGigReply $generator = null,
     ) {}
+
+    /**
+     * Черновики для APPLY/MAYBE без письма (SKIP не трогаем).
+     *
+     * @param (callable(int, int, string): void)|null $onProgress
+     *
+     * @return array{ok: bool, message: string, prepared: int, failed: int, skipped: int}
+     */
+    public function prepareMissing(int $limit = 50, ?callable $onProgress = null): array
+    {
+        $limit = max(1, min(100, $limit));
+        if ($this->generator === null) {
+            return [
+                'ok' => false,
+                'message' => 'Генератор черновика не настроен (нужен DevAI).',
+                'prepared' => 0,
+                'failed' => 0,
+                'skipped' => 0,
+            ];
+        }
+
+        $todo = [];
+        foreach ($this->offers->list() as $row) {
+            $source = trim((string) ($row['source'] ?? ''));
+            $ext = trim((string) ($row['external_id'] ?? ''));
+            if ($source === '' || $ext === '') {
+                continue;
+            }
+            if (trim((string) ($row['reply_draft'] ?? '')) !== '') {
+                continue;
+            }
+            $assessment = $this->assessments->get($source, $ext);
+            $rec = strtoupper(trim((string) (
+                is_array($assessment)
+                    ? ($assessment['recommendation'] ?? '')
+                    : ($row['recommendation'] ?? '')
+            )));
+            if (!in_array($rec, self::DRAFT_RECOMMENDATIONS, true)) {
+                continue;
+            }
+            $todo[] = [$source, $ext];
+            if (count($todo) >= $limit) {
+                break;
+            }
+        }
+
+        $prepared = 0;
+        $failed = 0;
+        $total = count($todo);
+        foreach ($todo as $i => [$source, $ext]) {
+            if ($onProgress !== null) {
+                $onProgress($i + 1, $total, $ext);
+            }
+            $result = $this->prepare($source, $ext);
+            if (!empty($result['ok'])) {
+                $prepared++;
+            } else {
+                $failed++;
+                if ($onProgress !== null) {
+                    $onProgress(
+                        $i + 1,
+                        $total,
+                        $ext . ' ERR ' . (string) ($result['message'] ?? ''),
+                    );
+                }
+            }
+        }
+
+        return [
+            'ok' => $failed === 0 || $prepared > 0,
+            'message' => sprintf(
+                'Черновиков: %d ок, %d ошибок (из %d без письма APPLY/MAYBE).',
+                $prepared,
+                $failed,
+                $total,
+            ),
+            'prepared' => $prepared,
+            'failed' => $failed,
+            'skipped' => 0,
+        ];
+    }
 
     /**
      * @return array{ok: bool, message: string, draft: array<string, mixed>|null}

@@ -691,6 +691,9 @@ if ($busy !== '' && !$wantJson) {
     } elseif ($busy === 'sidegigs_score') {
         $limit = max(0, min(100, (int) ($_GET['limit'] ?? 20)));
         $started = startBackgroundJob($root, $cacheDir, 'sidegigs_score', '', '', '', 'recent', '', $limit);
+    } elseif ($busy === 'sidegigs_prepare') {
+        $limit = max(0, min(100, (int) ($_GET['limit'] ?? 50)));
+        $started = startBackgroundJob($root, $cacheDir, 'sidegigs_prepare', '', '', '', 'recent', '', $limit);
     }
     if (!$started) {
         $snap = readJobStatus($root);
@@ -1439,6 +1442,12 @@ function startBackgroundJob(
         }
     } elseif ($kind === 'sidegigs_score') {
         $cmd = $hh . ' sidegigs-score';
+        $limit = max(0, min(100, $limit));
+        if ($limit > 0) {
+            $cmd .= ' ' . escapeshellarg((string) $limit);
+        }
+    } elseif ($kind === 'sidegigs_prepare') {
+        $cmd = $hh . ' sidegigs-prepare';
         $limit = max(0, min(100, $limit));
         if ($limit > 0) {
             $cmd .= ' ' . escapeshellarg((string) $limit);

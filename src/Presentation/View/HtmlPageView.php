@@ -33,7 +33,7 @@ final class HtmlPageView implements View
         header('Content-Type: text/html; charset=utf-8');
         $job = in_array(
             $job,
-            ['load', 'refresh', 'set_city', 'vacancies', 'apply', 'apply_consider', 'apply_errors', 'rehydrate_bot_wall', 'chats', 'leave_rejections', 'leave_old', 'resume_views', 'resume_pdf', 'sidegigs_search', 'sidegigs_score'],
+            ['load', 'refresh', 'set_city', 'vacancies', 'apply', 'apply_consider', 'apply_errors', 'rehydrate_bot_wall', 'chats', 'leave_rejections', 'leave_old', 'resume_views', 'resume_pdf', 'sidegigs_search', 'sidegigs_score', 'sidegigs_prepare'],
             true,
         ) ? $job : 'load';
         $title = match ($job) {
@@ -51,6 +51,7 @@ final class HtmlPageView implements View
             'resume_pdf' => 'Скачиваем PDF резюме с hh.ru…',
             'sidegigs_search' => 'Ищем подработки на HH…',
             'sidegigs_score' => 'Оцениваем подработки…',
+            'sidegigs_prepare' => 'Готовим черновики писем…',
             default => 'Загружаем город и резюме',
         };
 
@@ -95,7 +96,7 @@ final class HtmlPageView implements View
       var home = document.getElementById("busy-home");
       var t0 = Date.now();
       var job = document.body.getAttribute("data-busy-job") || "load";
-      var longJob = /^(vacancies|resume_views|apply|apply_consider|apply_errors|rehydrate_bot_wall|leave_rejections|leave_old|sidegigs_search|sidegigs_score)$/.test(job);
+      var longJob = /^(vacancies|resume_views|apply|apply_consider|apply_errors|rehydrate_bot_wall|leave_rejections|leave_old|sidegigs_search|sidegigs_score|sidegigs_prepare)$/.test(job);
       var maxMs = longJob ? 1200000 : 180000;
       var gone = false;
       var errorRedirectArmed = false;
@@ -115,7 +116,7 @@ final class HtmlPageView implements View
           q.set("page", "rehydrate");
         } else if (job === "chats" || job === "leave_rejections" || job === "leave_old") {
           q.set("page", "chats");
-        } else if (job === "sidegigs_search" || job === "sidegigs_score") {
+        } else if (job === "sidegigs_search" || job === "sidegigs_score" || job === "sidegigs_prepare") {
           q.set("page", "sidegigs");
         } else if (job === "apply" || job === "apply_consider" || job === "resume_views") {
           if ((cur.get("return") || "") === "errors") {
