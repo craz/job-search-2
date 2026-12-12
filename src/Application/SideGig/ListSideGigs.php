@@ -33,7 +33,7 @@ final class ListSideGigs
         string $sort = 'discovered',
     ): array {
         $appliedMap = $this->applied?->all() ?? [];
-        $items = [];
+        $all = [];
         foreach ($this->offers->list() as $row) {
             $src = trim((string) ($row['source'] ?? ''));
             $ext = trim((string) ($row['external_id'] ?? ''));
@@ -49,41 +49,37 @@ final class ListSideGigs
             $assessment = $this->assessments->get($src, $ext);
             $needsDevAi = $assessment === null
                 || HeuristicSideGigScoring::isHeuristicAssessment($assessment);
-            $rec = strtoupper(trim((string) ($assessment['recommendation'] ?? $row['recommendation'] ?? '')));
-            $wantRec = strtoupper(trim($recommendation));
-            if ($wantRec === 'UNSCORED') {
-                // Нет DevAI: пусто или только heuristic fallback.
-                if (!$needsDevAi) {
-                    continue;
-                }
-            } elseif ($wantRec !== '') {
-                if ($needsDevAi || $rec !== $wantRec) {
-                    continue;
-                }
-            }
+            $rec = strtoupper(trim((string) (
+                is_array($assessment)
+                    ? ($assessment['recommendation'] ?? '')
+                    : ($row['recommendation'] ?? '')
+            )));
             $already = isset($appliedMap[$ext]);
-            $items[] = array_merge($row, [
+            $all[] = array_merge($row, [
                 'assessment' => $assessment,
                 'recommendation' => $rec !== '' ? $rec : null,
                 'needs_devai' => $needsDevAi,
                 'already_applied' => $already,
                 'applied_meta' => $already ? $appliedMap[$ext] : null,
-                'economic_attractiveness' => $assessment['economic_attractiveness'] ?? null,
-                'pay_urgency' => $assessment['pay_urgency'] ?? null,
-                'composite_score' => $assessment['composite_score'] ?? null,
+                'economic_attractiveness' => is_array($assessment)
+                    ? ($assessment['economic_attractiveness'] ?? null) : null,
+                'pay_urgency' => is_array($assessment)
+                    ? ($assessment['pay_urgency'] ?? null) : null,
+                'composite_score' => is_array($assessment)
+                    ? ($assessment['composite_score'] ?? null) : null,
             ]);
         }
 
-        $items = $this->sortItems($items, $sort);
+        // Бейджи вкладок — по полному набору (профиль/источник/статус), не по текущему recommendation.
         $counts = [
-            'total' => count($items),
+            'total' => count($all),
             'apply' => 0,
             'maybe' => 0,
             'skip' => 0,
             'unscored' => 0,
             'already_applied' => 0,
         ];
-        foreach ($items as $it) {
+        foreach ($all as $it) {
             if (!empty($it['needs_devai'])) {
                 $counts['unscored']++;
             } else {
@@ -102,6 +98,24 @@ final class ListSideGigs
                 $counts['already_applied']++;
             }
         }
+
+        $wantRec = strtoupper(trim($recommendation));
+        $items = [];
+        foreach ($all as $it) {
+            $needsDevAi = !empty($it['needs_devai']);
+            $rec = strtoupper((string) ($it['recommendation'] ?? ''));
+            if ($wantRec === 'UNSCORED') {
+                if (!$needsDevAi) {
+                    continue;
+                }
+            } elseif ($wantRec !== '') {
+                if ($needsDevAi || $rec !== $wantRec) {
+                    continue;
+                }
+            }
+            $items[] = $it;
+        }
+        $items = $this->sortItems($items, $sort);
 
         return [
             'profiles' => $this->profiles->list(),
