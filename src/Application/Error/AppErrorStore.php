@@ -208,9 +208,9 @@ final class AppErrorStore
     }
 
     /**
-     * Открытые ошибки для UI вакансий: пара resume+vacancy → текст, счётчик по резюме.
-     * Как «Открытые» на /?page=errors: без skip TG и без «вакансия недоступна»
-     * (недоступные — вкладка «Недоступны», не бейдж «Ошибки» у резюме).
+     * Ошибки apply для UI вакансий: пара resume+vacancy → текст, счётчик по резюме.
+     * «Вакансия недоступна» попадает в by_pair (уходит из «Смотрим» → «Ошибки»),
+     * но не в by_resume — бейдж у резюме только для повторяемых сбоев (вкладка «Недоступны» отдельно).
      *
      * @return array{
      *   by_pair: array<string, array{message: string, at: string, source: string}>,
@@ -246,13 +246,12 @@ final class AppErrorStore
             if (($row['resolved_at'] ?? '') !== '') {
                 continue;
             }
-            // Недоступная вакансия — не «открытая ошибка отклика» (иначе бейдж → filter=open пусто).
-            if (self::isUnavailableMessage($message)) {
-                continue;
-            }
             if (!isset($byPair[$key])) {
                 $byPair[$key] = $hint;
-                $byResume[$resumeId] = ($byResume[$resumeId] ?? 0) + 1;
+                // Недоступна на HH — в карточке/«Ошибки», но не в бейдже «открытых» у резюме.
+                if (!self::isUnavailableMessage($message)) {
+                    $byResume[$resumeId] = ($byResume[$resumeId] ?? 0) + 1;
+                }
             }
         }
 

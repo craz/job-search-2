@@ -36,7 +36,7 @@ final class VacanciesPageView implements View
         $historySince = $this->str($data['history_since'] ?? null) ?: '2026-10-28';
         $recentCount = (int) ($data['recent_count'] ?? 0);
         $totalAll = (int) ($data['total_all'] ?? 0);
-        /** @var list<array{id?: string, title?: string, error_count?: int}> $resumes */
+        /** @var list<array{id?: string, title?: string, error_count?: int, consider_count?: int}> $resumes */
         $resumes = is_array($data['resumes'] ?? null) ? $data['resumes'] : [];
         /** @var array{all?: int, consider?: int, sent?: int, errors?: int, skip?: int, pending?: int, viewed?: int, rejected?: int, duplicates?: int} $counts */
         $counts = is_array($data['counts'] ?? null) ? $data['counts'] : [];
@@ -60,7 +60,7 @@ final class VacanciesPageView implements View
   <style>html,body{margin:0;background:#0f1115;color:#e8edf5}</style>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,500,0,0&display=swap">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=' . $this->e((string) (@filemtime(dirname(__DIR__, 3) . '/public/style.css') ?: time())) . '">
 </head>
 <body>
   ' . $this->topbar($resumeId) . '
@@ -87,7 +87,7 @@ final class VacanciesPageView implements View
       ' . $this->searchForm($resumeId, $filter, $scope, $query, $vacancyId) . '
       ' . $this->pageLegend() . '
       ' . $this->flashBlock($flash, $flashOk) . '
-      ' . $this->scopeBar($resumeId, $filter, $scope, $recentDays, $recentCount, $totalAll, $query, $historySince) . '
+      ' . $this->scopeBar($resumeId, $filter, $scope, $recentDays, $recentCount, $totalAll, $query, $historySince, $counts) . '
       ' . $this->filters($resumeId, $filter, $scope, $counts, $query) . '
       ' . $this->considerBatchApply($resumeId, $filter, $scope, $counts) . '
       ' . ($error !== '' ? '<p class="err">' . $this->e($error) . '</p>' : '') . '
@@ -145,6 +145,7 @@ final class VacanciesPageView implements View
       <a class="top-nav-link" href="http://127.0.0.1:3000/d/job-search-2/poisk-raboty?orgId=1&amp;refresh=30s" target="_blank" rel="noopener">Статистика</a>
       <a class="top-nav-link" href="/?page=applications">Отклики</a>
       <a class="top-nav-link is-active" href="' . $vacanciesHref . '">Вакансии</a>
+      <a class="top-nav-link" href="/?page=sidegigs">Подработки</a>
       <a class="top-nav-link" href="/?page=companies">Компании</a>
       <a class="top-nav-link" href="/?page=exclusions">Исключения</a>
       <a class="top-nav-link" href="/?page=rejections">Отказы</a>
@@ -208,7 +209,7 @@ final class VacanciesPageView implements View
     }
 
     /**
-     * @param list<array{id?: string, title?: string, error_count?: int}> $resumes
+     * @param list<array{id?: string, title?: string, error_count?: int, consider_count?: int}> $resumes
      */
     private function resumeSwitcher(
         string $resumeId,
@@ -221,13 +222,9 @@ final class VacanciesPageView implements View
             return '';
         }
         $html = '<div class="vacancies-resume-row">'
-            . '<form class="vacancies-resume-switch" method="get" action="/">'
-            . '<input type="hidden" name="page" value="vacancies">'
-            . ($filter !== 'all' ? '<input type="hidden" name="filter" value="' . $this->e($filter) . '">' : '')
-            . ($scope === 'all' ? '<input type="hidden" name="scope" value="all">' : '')
-            . ($query !== '' ? '<input type="hidden" name="q" value="' . $this->e($query) . '">' : '')
-            . '<label class="vacancies-resume-label" for="vacancies-resume">Резюме</label>'
-            . '<select id="vacancies-resume" name="resume" onchange="this.form.submit()">';
+            . '<div class="vacancies-resume-switch">'
+            . '<span class="vacancies-resume-label">Резюме</span>'
+            . '<nav class="vacancies-resume-nav" aria-label="Резюме">';
         $currentErrors = 0;
         foreach ($resumes as $row) {
             $id = trim((string) ($row['id'] ?? ''));
@@ -237,17 +234,36 @@ final class VacanciesPageView implements View
             $title = trim((string) ($row['title'] ?? ''));
             $label = $title !== '' ? $title : $id;
             $errN = (int) ($row['error_count'] ?? 0);
-            if ($errN > 0) {
-                $label .= ' · ошибка' . ($errN > 1 ? ' ×' . $errN : '');
-            }
+            $considerN = (int) ($row['consider_count'] ?? 0);
             if ($id === $resumeId) {
                 $currentErrors = $errN;
             }
-            $sel = $id === $resumeId ? ' selected' : '';
-            $html .= '<option value="' . $this->e($id) . '"' . $sel . '>'
-                . $this->e($label) . '</option>';
+            // ❗️ → сразу на «Смотрим»; иначе сохраняем текущий фильтр.
+            $linkFilter = $considerN > 0 && $id !== $resumeId ? 'consider' : $filter;
+            $href = '/?page=vacancies&resume=' . rawurlencode($id);
+            if ($linkFilter !== 'all') {
+                $href .= '&filter=' . rawurlencode($linkFilter);
+            }
+            if ($scope === 'all') {
+                $href .= '&scope=all';
+            }
+            if ($query !== '') {
+                $href .= '&q=' . rawurlencode($query);
+            }
+            $active = $id === $resumeId ? ' is-active' : '';
+            $mark = $considerN > 0
+                ? ' <span class="vacancies-resume-consider" title="Смотрим: ' . $considerN . '">❗</span>'
+                : '';
+            $errMark = $errN > 0
+                ? ' <span class="vacancies-resume-err-n" title="Ошибки отклика">· ошибка'
+                    . ($errN > 1 ? ' ×' . $errN : '') . '</span>'
+                : '';
+            $html .= '<a class="vacancies-resume-link' . $active . '" href="' . $this->e($href) . '">'
+                . '<span class="vacancies-resume-link-title">' . $this->e($label) . '</span>'
+                . $mark . $errMark
+                . '</a>';
         }
-        $html .= '</select></form>';
+        $html .= '</nav></div>';
         if ($currentErrors > 0) {
             $html .= '<a class="vacancies-resume-errors" href="/?page=errors&amp;filter=open"'
                 . ' title="Открытые ошибки отклика по этому резюме">'
@@ -264,6 +280,9 @@ final class VacanciesPageView implements View
         return $html . '</div>';
     }
 
+    /**
+     * @param array<string, int> $counts
+     */
     private function scopeBar(
         string $resumeId,
         string $filter,
@@ -273,6 +292,7 @@ final class VacanciesPageView implements View
         int $totalAll,
         string $query = '',
         string $historySince = '2026-10-28',
+        array $counts = [],
     ): string {
         if ($resumeId === '') {
             return '';
@@ -282,9 +302,16 @@ final class VacanciesPageView implements View
             . ($filter !== 'all' ? '&amp;filter=' . rawurlencode($filter) : '')
             . $q;
         $sinceLabel = $this->historySinceLabel($historySince);
+        $own = (int) ($counts['all'] ?? 0);
+        $dups = (int) ($counts['duplicates'] ?? 0);
+        $breakdown = $dups > 0
+            ? ' (<strong>' . $this->e((string) $own) . '</strong> своих + '
+                . $this->e((string) $dups) . ' дублей)'
+            : '';
         if ($scope === 'all') {
             return '<p class="vacancies-scope-bar">'
-                . 'С ' . $this->e($sinceLabel) . ': <strong>' . $this->e((string) $totalAll) . '</strong>.'
+                . 'С ' . $this->e($sinceLabel) . ': <strong>' . $this->e((string) $totalAll) . '</strong>'
+                . $breakdown . '.'
                 . ' <a class="vacancies-scope-link" href="' . $base . '">Только ' . $this->e((string) $recentDays) . ' дня</a>'
                 . ' (' . $this->e((string) $recentCount) . ').'
                 . '</p>';
@@ -299,6 +326,7 @@ final class VacanciesPageView implements View
         return '<p class="vacancies-scope-bar">'
             . 'За последние ' . $this->e((string) $recentDays) . ' дня: <strong>'
             . $this->e((string) $recentCount) . '</strong>'
+            . $breakdown
             . ' из ' . $this->e((string) $totalAll) . ' с ' . $this->e($sinceLabel) . '.'
             . $more
             . '</p>';
@@ -604,11 +632,17 @@ final class VacanciesPageView implements View
         if ($externalId !== '') {
             $dates[] = 'ID: ' . $externalId;
         }
-        $discovered = RuDate::dateTime($item['discovered_at'] ?? $item['first_seen_at'] ?? $item['created_at'] ?? null);
+        $firstSeen = RuDate::dateTime($item['first_seen_at'] ?? $item['created_at'] ?? null);
+        $discovered = RuDate::dateTime($item['discovered_at'] ?? null);
         $assessed = RuDate::dateTime($item['assessed_at'] ?? null);
         $viewedDate = RuDate::dateTime($item['resume_viewed_at'] ?? null);
-        if ($discovered !== '') {
-            $dates[] = 'Скачана: ' . $discovered;
+        if ($firstSeen !== '') {
+            $dates[] = 'В базе: ' . $firstSeen;
+        } elseif ($discovered !== '') {
+            $dates[] = 'В suitable: ' . $discovered;
+        }
+        if ($discovered !== '' && $firstSeen !== '' && $discovered !== $firstSeen) {
+            $dates[] = 'В suitable: ' . $discovered;
         }
         if ($assessed !== '') {
             $dates[] = 'Оценена: ' . $assessed;
@@ -740,8 +774,91 @@ final class VacanciesPageView implements View
             . $datesHtml
             . $actions
             . $skillsHtml
-            . '<div class="vacancy-description">' . $this->e($this->formatDescription($desc)) . '</div>'
+            . '<div class="vacancy-description">'
+            . $this->formatDescriptionHtml($this->enrichDescriptionForView($item, $desc))
+            . '</div>'
             . '</div>';
+    }
+
+    /**
+     * Если в тексте нет Magritte-шапки (старый ingest / skip known) — подставить ЗП/город из полей Core.
+     *
+     * @param array<string, mixed> $item
+     */
+    private function enrichDescriptionForView(array $item, string $desc): string
+    {
+        $desc = trim($desc);
+        if (preg_match('/(?:^|\n)\s*(?:Опубликована|Зарплата)\s*:/ui', $desc) === 1
+            || preg_match('/\s+---\s+/u', $desc) === 1
+        ) {
+            return $desc;
+        }
+        $lines = [];
+        $salary = $this->cleanFactLabel((string) ($item['salary_text'] ?? ''), ['Зарплата', 'З/п', 'Вилка']);
+        $area = $this->cleanFactLabel((string) ($item['area_text'] ?? ''), ['Где работать', 'Регион', 'Город']);
+        $emp = $this->cleanFactLabel(
+            (string) ($item['employment_text'] ?? ''),
+            ['Тип занятости', 'Занятость'],
+        );
+        $sched = $this->cleanFactLabel(
+            (string) ($item['schedule_text'] ?? ''),
+            ['График работы', 'График'],
+        );
+        $exp = $this->cleanFactLabel(
+            (string) ($item['experience_text'] ?? ''),
+            ['Опыт работы', 'Опыт'],
+        );
+        $wf = $this->cleanFactLabel(
+            (string) ($item['work_format_text'] ?? ''),
+            ['Формат работы', 'Формат'],
+        );
+        if ($salary !== '') {
+            $lines[] = 'Зарплата: ' . $salary;
+        }
+        if ($area !== '') {
+            $lines[] = 'Где работать: ' . $area;
+        }
+        $graph = trim(implode(' · ', array_values(array_filter([$emp, $sched], static fn (string $v): bool => $v !== ''))));
+        if ($graph !== '') {
+            $lines[] = 'График: ' . $graph;
+        }
+        $cond = trim(implode(' · ', array_values(array_filter([
+            $exp !== '' ? (preg_match('/^опыт/ui', $exp) === 1 ? $exp : ('Опыт ' . $exp)) : '',
+            $wf,
+        ], static fn (string $v): bool => $v !== ''))));
+        if ($cond !== '') {
+            $lines[] = 'Условия: ' . $cond;
+        }
+        if ($lines === []) {
+            return $desc;
+        }
+        $head = implode("\n", $lines);
+
+        return $desc !== '' ? ($head . "\n\n---\n\n" . $desc) : $head;
+    }
+
+    /**
+     * Magritte иногда склеивает label+value без пробела («Тип занятостиПолная…»).
+     *
+     * @param list<string> $labels
+     */
+    private function cleanFactLabel(string $raw, array $labels): string
+    {
+        $t = trim(preg_replace('/\s+/u', ' ', str_replace("\u{00a0}", ' ', $raw)) ?? $raw);
+        if ($t === '') {
+            return '';
+        }
+        foreach ($labels as $lab) {
+            $lab = trim($lab);
+            if ($lab === '') {
+                continue;
+            }
+            $t = preg_replace('/^' . preg_quote($lab, '/') . '\s*[:.]?\s*/ui', '', $t) ?? $t;
+            // Без пробела после label.
+            $t = preg_replace('/^' . preg_quote($lab, '/') . '(?=\p{L})/ui', '', $t) ?? $t;
+        }
+
+        return trim($t);
     }
 
     private function detailActions(
@@ -974,20 +1091,126 @@ final class VacanciesPageView implements View
         return '<span class="vacancy-verdict-badge is-pending">без оценки</span>';
     }
 
-    private function formatDescription(string $raw): string
+    /**
+     * Плоский текст HH (innerText) → читаемые секции + списки по «;».
+     * HTML из HH не храним — только экранированный свой markup.
+     */
+    private function formatDescriptionHtml(string $raw): string
     {
         $text = str_replace("\u{00a0}", ' ', $raw);
-        $text = preg_replace('/[ \t]+\n/u', "\n", $text) ?? $text;
+        $text = preg_replace('/[ \t]+/u', ' ', $text) ?? $text;
+        $text = preg_replace('/\s*\n\s*/u', "\n", $text) ?? $text;
         $text = trim($text);
-        if (!str_contains($text, "\n")) {
-            $text = preg_replace(
-                '/\s+((?:Ваши задачи|Мы жд[её]м(?:\s+от\s+вас)?|Обязанности|Требования|Будет преимуществом|Условия|Ключевые навыки)\s*:)/ui',
-                "\n\n$1",
-                $text,
-            ) ?? $text;
+        if ($text === '') {
+            return '';
         }
 
-        return preg_replace("/\n{3,}/u", "\n\n", $text) ?? $text;
+        $headers = 'Опубликована|Зарплата|Где работать|График|Условия|'
+            . 'Чем предстоит заниматься|Чем предстоит работать|Ваши задачи|Задачи|'
+            . 'Обязанности|Наши ожидания|Мы жд[её]м(?:\s+от\s+вас)?|Требования|'
+            . 'Будет преимуществом|Будет плюсом|Мы предлагаем|Что мы предлагаем|'
+            . 'Ключевые навыки|О проекте|О компании|О нас|О вакансии|Описание|'
+            . 'Особенности позиции|Технологический стек|'
+            . 'Вы будете|Мы ищем|Нам важно|Что нужно|Что делаем|Ожидаем';
+
+        // Без «:» — Magritte часто склеивает «Вы будете Детально…».
+        $bareHeaders = 'Вы будете|Нам важно|Будет плюсом|Будет преимуществом|'
+            . 'Мы предлагаем|Что мы предлагаем|Обязанности|Требования|Ваши задачи';
+
+        // Шапка/тело: ingest кладёт `---` (Core схлопывает \\n→пробел).
+        $text = preg_replace('/\s+---\s+/u', "\n\n", $text) ?? $text;
+        // Секции только после начала/конца предложения — не «формулировать требования:».
+        $text = preg_replace(
+            '/(?:\A|(?<=[.!?]\s)|(?<=\n))((' . $headers . ')\s*:)/ui',
+            "\n\n$1",
+            $text,
+        ) ?? $text;
+        $text = preg_replace(
+            '/(?:\A|(?<=[.!?]\s)|(?<=\n))((' . $bareHeaders . '))(?=\s+[A-ZА-ЯЁ])/u',
+            "\n\n$1:",
+            $text,
+        ) ?? $text;
+        $text = preg_replace("/\n{3,}/u", "\n\n", $text) ?? $text;
+
+        $blocks = preg_split('/\n{2,}/u', $text) ?: [$text];
+        $html = [];
+        foreach ($blocks as $block) {
+            $block = trim((string) $block);
+            if ($block === '') {
+                continue;
+            }
+            if (preg_match('/^(' . $headers . ')\s*:\s*(.*)$/uis', $block, $m) === 1) {
+                $title = trim($m[1]);
+                $body = trim($m[2]);
+                $html[] = '<p class="vacancy-desc-h"><strong>' . $this->e($title) . ':</strong></p>';
+                $titleLow = mb_strtolower($title, 'UTF-8');
+                $items = in_array($titleLow, ['график', 'условия'], true)
+                    ? $this->splitDescriptionDots($body)
+                    : $this->splitDescriptionItems($body);
+                if (count($items) > 1) {
+                    $html[] = '<ul class="vacancy-desc-list">';
+                    foreach ($items as $item) {
+                        $html[] = '<li>' . $this->e($item) . '</li>';
+                    }
+                    $html[] = '</ul>';
+                } elseif ($body !== '') {
+                    $html[] = '<p>' . $this->e($body) . '</p>';
+                }
+                continue;
+            }
+
+            $items = $this->splitDescriptionItems($block);
+            if (count($items) > 1 && mb_strlen($block) > 120) {
+                $html[] = '<ul class="vacancy-desc-list">';
+                foreach ($items as $item) {
+                    $html[] = '<li>' . $this->e($item) . '</li>';
+                }
+                $html[] = '</ul>';
+            } else {
+                $html[] = '<p>' . nl2br($this->e($block), false) . '</p>';
+            }
+        }
+
+        return implode('', $html);
+    }
+
+    /** @return list<string> */
+    private function splitDescriptionItems(string $body): array
+    {
+        $body = trim($body);
+        if ($body === '') {
+            return [];
+        }
+        $parts = preg_split('/\s*;\s*/u', $body) ?: [$body];
+        $out = [];
+        foreach ($parts as $part) {
+            $part = trim((string) $part);
+            $part = trim($part, " \t\n\r\0\x0B.");
+            if ($part !== '') {
+                $out[] = $part;
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return list<string> */
+    private function splitDescriptionDots(string $body): array
+    {
+        $body = trim($body);
+        if ($body === '') {
+            return [];
+        }
+        $parts = preg_split('/\s*·\s*/u', $body) ?: [$body];
+        $out = [];
+        foreach ($parts as $part) {
+            $part = trim((string) $part);
+            if ($part !== '') {
+                $out[] = $part;
+            }
+        }
+
+        return $out;
     }
 
     private function str(mixed $value): string

@@ -1,0 +1,149 @@
+{
+    "count": 26,
+    "items": [
+        {
+            "external_id": "139989121",
+            "title": "Fullstack-разработчик (php, python, 1C, JS)",
+            "employer": "ROITEAM",
+            "profile_id": "php_web",
+            "salary_text": "от 120 000 до 180 000 ₽ за месяц, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5925,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/139989121",
+            "already_applied": false
+        },
+        {
+            "external_id": "139734112",
+            "title": "Преподаватель программирования",
+            "employer": "ИП Дияс",
+            "profile_id": "php_web",
+            "salary_text": "от 170 000 до 250 000 ₸ за месяц, до вычета налогов",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5925,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/139734112",
+            "already_applied": false
+        },
+        {
+            "external_id": "140243179",
+            "title": "PHP \/ Laravel-разработчик (Middle)",
+            "employer": "ТОО WEBSKY CENTRAL ASIA",
+            "profile_id": "php_web",
+            "salary_text": "4 000 ₸ за час, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.6285,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/140243179",
+            "already_applied": true
+        },
+        {
+            "external_id": "140351089",
+            "title": "Drupal-разработчик (D11)",
+            "employer": "ООО Лигалкрафт",
+            "profile_id": "php_web",
+            "salary_text": "от 50 000 до 200 000 ₽ за месяц, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5925,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/140351089",
+            "already_applied": true
+        },
+        {
+            "external_id": "139445740",
+            "title": "Руководитель IT-проектов \/ IT Project Manager",
+            "employer": "Сити-ферма HydroPony",
+            "profile_id": "php_web",
+            "salary_text": "до 400 000 ₽ за месяц, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5925,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/139445740",
+            "already_applied": true
+        },
+        {
+            "external_id": "140373122",
+            "title": "Системный аналитик (Senior)",
+            "employer": "ООО Реюнико",
+            "profile_id": "pm_delivery",
+            "salary_text": "до 350 000 ₽ за месяц, до вычета налогов",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5925,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/140373122",
+            "already_applied": false
+        },
+        {
+            "external_id": "139776370",
+            "title": "Битрикс-разработчик\/интегратор",
+            "employer": "ООО ЮниВэб",
+            "profile_id": "php_web",
+            "salary_text": "от 2 500 до 10 000 Br за месяц, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5485,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/139776370",
+            "already_applied": false
+        },
+        {
+            "external_id": "139805966",
+            "title": "Разработчик Битрикс24",
+            "employer": "Advertmed",
+            "profile_id": "php_web",
+            "salary_text": "от 50 000 ₽ за месяц, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5485,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/139805966",
+            "already_applied": true
+        },
+        {
+            "external_id": "140379078",
+            "title": "Бизнес-аналитик",
+            "employer": "Логос",
+            "profile_id": "pm_delivery",
+            "salary_text": "до 20 000 ₽ за месяц, на руки",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5485,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/140379078",
+            "already_applied": false
+        },
+        {
+            "external_id": "140348791",
+            "title": "Интернет-маркетолог - менеджер проектов (через нейросети)",
+            "employer": "Веб Юз",
+            "profile_id": "pm_delivery",
+            "salary_text": "от 30 000 до 60 000 ₽ за месяц, до вычета налогов",
+            "recommendation": "MAYBE",
+            "composite_score": 0.5485,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/140348791",
+            "already_applied": false
+        },
+        {
+            "external_id": "139878541",
+            "title": "Техлид \/ руководитель разработки",
+            "employer": "ООО Овва",
+            "profile_id": "php_web",
+            "salary_text": null,
+            "recommendation": "MAYBE",
+            "composite_score": 0.4585,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/139878541",
+            "already_applied": false
+        },
+        {
+            "external_id": "138852815",
+            "title": "Инженер по автоматизации тестирования (Python) \/ Senior QA Automation Engineer",
+            "employer": "ООО Норд Клан",
+            "profile_id": "php_web",
+            "salary_text": null,
+            "recommendation": "MAYBE",
+            "composite_score": 0.4585,
+            "reason": "Эвристика без LLM (DevAI недоступен). Оценка только по фактам объявления.",
+            "url": "https:\/\/samara.hh.ru\/vacancy\/138852815",
+            "already_applied": false
+        }
+    ]
+}

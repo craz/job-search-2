@@ -1,6 +1,13 @@
 {
   "tasks": [
     {
+      "id": "apply_offer",
+      "command": "apply-offer",
+      "every_seconds": 60,
+      "enabled": true,
+      "label": "TG: оффер отклика на «Смотрим» ≥5 (10–23 МСК)"
+    },
+    {
       "id": "chats",
       "command": "chats",
       "every_seconds": 600,
@@ -19,7 +26,14 @@
       "command": "vacancies",
       "every_seconds": 1800,
       "enabled": true,
-      "label": "До 10 apply/maybe вакансий на каждое резюме"
+      "label": "Свежие suitable: первые 5 стр. (100/стр.) → DevAI"
+    },
+    {
+      "id": "vacancies_full",
+      "command": "vacancies-full",
+      "every_seconds": 7200,
+      "enabled": true,
+      "label": "Полный suitable SERP (сверка покрытия) раз в 2 ч"
     }
   ]
 }

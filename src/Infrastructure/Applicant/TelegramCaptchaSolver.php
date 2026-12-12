@@ -89,13 +89,20 @@ final class TelegramCaptchaSolver implements CaptchaSolver
                 while (microtime(true) < $deadline) {
                     $attempt++;
                     $remaining = (int) max(30, ceil($deadline - microtime(true)));
+                    if (!CaptchaForm::pageHasCaptcha($page)) {
+                        throw new TelegramDmException(
+                            'Капча уже не на странице — не шлём пустой скрин в TG',
+                        );
+                    }
                     $shot = rtrim($this->shotDir, '/') . '/hh_captcha_tg_' . time() . '_' . $attempt . '.png';
-                    // Предпочитаем crop img; иначе полный viewport (как раньше).
+                    // Только crop img. Viewport без модалки = ложный «ответь кодом» в DM.
                     if (!CaptchaForm::cropImage($page, $shot)) {
-                        try {
-                            $page->screenshot($shot);
-                        } catch (\Throwable $e) {
-                            throw new TelegramDmException('screenshot failed: ' . $e->getMessage(), 0, $e);
+                        CaptchaForm::refreshImage($page);
+                        usleep(1_200_000);
+                        if (!CaptchaForm::cropImage($page, $shot)) {
+                            throw new TelegramDmException(
+                                'Нет img капчи для crop — не шлём полный экран в TG',
+                            );
                         }
                     }
 

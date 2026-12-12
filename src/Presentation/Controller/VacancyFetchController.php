@@ -26,6 +26,8 @@ final class VacancyFetchController
         ?callable $countConsider = null,
         ?callable $afterIngestScore = null,
         int $maxIngestPerResume = FetchSuitable::DEFAULT_MAX_INGEST,
+        int $maxIngestPages = FetchSuitable::DEFAULT_MAX_INGEST_PAGES,
+        bool $fullCoverage = false,
     ): array {
         return $this->useCase->fetchForAllResumes(
             $storageStatePath,
@@ -35,6 +37,8 @@ final class VacancyFetchController
             $countConsider,
             $afterIngestScore,
             $maxIngestPerResume,
+            $maxIngestPages,
+            $fullCoverage,
         );
     }
 

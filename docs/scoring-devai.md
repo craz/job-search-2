@@ -31,7 +31,7 @@
 2. Для каждой: `getVacancy` + candidate context + блок OWNER_CANDIDATES (TPM/PM/PHP из кеша `resumes`).
 3. PHP EXCLUDE-01/02 (`CommercialDutyExclusions`) → при hard_skip сразу assessment `skip` без DevAI (owner не трогаем).
 4. Иначе prompt `config/scoring/prompts/score_vacancy.txt` + policy → DevAI.
-5. `CommercialPrimaryGuard` — снимает ложный `FIT.commercial_primary` у product-economy (CPO/HoP/PO + GMV/P&L), sales-primary оставляет.
+5. `CommercialPrimaryGuard` — снимает ложный `FIT.commercial_primary` **только** у product-economy (CPO/HoP/PO + product blob); остальное с commercial — fail-closed SKIP.
 6. JSON → Core assessment (`source=job-search-2-devai`) + запись owner (`source=score`), если не `manual`.
 
 ## Конфиг
@@ -44,8 +44,12 @@
 | `DEVAI_BASE_URL` | default `http://127.0.0.1:8190` |
 | `DEVAI_ROUTER_KEY` | Bearer |
 | `DEVAI_MODEL` | default `devai/auto` |
-
 `SCORING_API_URL` в этом потоке **не** используется.
+
+## Алерт «Codex / DevAI сдох»
+
+Не поллинг. Если scoring снова ловит `provider chain exhausted` / quota / rate limit — **один раз** за открытый инцидент: сверка `GET /v1/provider-quotas?provider=codex` + жирный TG. Пока инцидент открыт — молчит (любая формулировка ошибки).  
+После успешного score инцидент сбрасывается. CLI снимок без TG: `php bin/hh.php devai-quota-watch`. `--force` — только ручной тест алерта.
 
 ## Связанные docs
 

@@ -7,6 +7,7 @@ use JobSearch\Application\Error\AppErrorStore;
 use JobSearch\Application\Vacancy\VacancyPage;
 use JobSearch\Domain\Applicant\ApplicantPages;
 use JobSearch\Domain\Browser\BrowserGateway;
+use JobSearch\Infrastructure\Job\OpsEventLog;
 
 /**
  * Пакетный отклик на все «Смотрим» (consider) для резюме через один browser-контекст.
@@ -58,10 +59,44 @@ final class ApplyConsiderBatch
             return $this->emptyResult(false, 'Нет browser-сессии. Сначала login.');
         }
 
-        $pageData = $this->vacancies->forResume($resumeId, $this->resumeTitle, 'consider', '', $scope);
-        $consider = (int) ($pageData['counts']['consider'] ?? 0);
-        /** @var list<array<string, mixed>> $items */
-        $items = is_array($pageData['items'] ?? null) ? $pageData['items'] : [];
+        OpsEventLog::append(
+            'apply',
+            sprintf(
+                'Собираю «Смотрим» для отклика · %s · scope=%s',
+                $this->resumeTitle !== '' ? $this->resumeTitle : $resumeId,
+                $scope,
+            ),
+        );
+        $tList = microtime(true);
+        $cached = $this->vacancies->cachedConsiderTargets($resumeId, $scope);
+        if ($cached !== null) {
+            $consider = (int) ($cached['consider'] ?? 0);
+            /** @var list<array<string, mixed>> $items */
+            $items = $cached['items'];
+            OpsEventLog::append(
+                'apply',
+                sprintf(
+                    '«Смотрим» из кеша за %.1f с · consider=%d · %s',
+                    microtime(true) - $tList,
+                    $consider,
+                    $this->resumeTitle !== '' ? $this->resumeTitle : $resumeId,
+                ),
+            );
+        } else {
+            $pageData = $this->vacancies->forResume($resumeId, $this->resumeTitle, 'consider', '', $scope);
+            $consider = (int) ($pageData['counts']['consider'] ?? 0);
+            /** @var list<array<string, mixed>> $items */
+            $items = is_array($pageData['items'] ?? null) ? $pageData['items'] : [];
+            OpsEventLog::append(
+                'apply',
+                sprintf(
+                    '«Смотрим» собран за %.1f с · consider=%d · %s',
+                    microtime(true) - $tList,
+                    $consider,
+                    $this->resumeTitle !== '' ? $this->resumeTitle : $resumeId,
+                ),
+            );
+        }
 
         /** @var list<string> $targets */
         $targets = [];
@@ -176,30 +211,31 @@ final class ApplyConsiderBatch
             $page = $context->newPage();
             foreach ($targets as $index => $vacancyId) {
                 $n = $index + 1;
-                $delay = ApplyPace::delaySecondsBefore($index);
-                if ($delay > 0) {
-                    if ($onProgress !== null) {
-                        $onProgress(
-                            $n,
-                            $total,
-                            $vacancyId,
-                            sprintf('Пауза %d с перед откликом %d/%d…', $delay, $n, $total),
-                        );
-                    }
-                    ApplyPace::sleepSeconds($delay);
-                }
-                if ($onProgress !== null) {
-                    $onProgress(
-                        $n,
-                        $total,
-                        $vacancyId,
-                        sprintf('Отклик %d/%d…', $n, $total),
-                    );
-                }
                 $label = $labelsByExt[$vacancyId] ?? '';
                 if ($label === '' || $label === $vacancyId) {
                     $label = '';
                 }
+                $titleBit = $label !== '' ? $label : $vacancyId;
+                $delay = ApplyPace::delaySecondsBefore($index);
+                if ($delay > 0) {
+                    $pauseMsg = sprintf(
+                        'Пауза %d с перед откликом %d/%d · %s',
+                        $delay,
+                        $n,
+                        $total,
+                        $titleBit,
+                    );
+                    if ($onProgress !== null) {
+                        $onProgress($n, $total, $vacancyId, $pauseMsg);
+                    }
+                    OpsEventLog::append('apply', $pauseMsg . ' · hh.ru/vacancy/' . $vacancyId);
+                    ApplyPace::sleepSeconds($delay);
+                }
+                $takeMsg = sprintf('Взял в отклик %d/%d · %s', $n, $total, $titleBit);
+                if ($onProgress !== null) {
+                    $onProgress($n, $total, $vacancyId, $takeMsg);
+                }
+                OpsEventLog::append('apply', $takeMsg . ' · hh.ru/vacancy/' . $vacancyId);
                 try {
                     $result = $this->pages->applyToVacancy($page, $vacancyId, $resumeId);
                 } catch (\Throwable $e) {
@@ -224,8 +260,22 @@ final class ApplyConsiderBatch
                 }
                 if ($result->alreadyApplied) {
                     $already++;
+                    OpsEventLog::append('apply', sprintf(
+                        'уже был %d/%d · %s%s',
+                        $n,
+                        $total,
+                        $vacancyId,
+                        $label !== '' ? ' · ' . $label : '',
+                    ));
                 } elseif ($result->submitted || $result->isOk()) {
                     $submitted++;
+                    OpsEventLog::append('apply', sprintf(
+                        'отправлено %d/%d · %s%s',
+                        $n,
+                        $total,
+                        $vacancyId,
+                        $label !== '' ? ' · ' . $label : '',
+                    ));
                 } elseif ($result->isSkipped()) {
                     $tgSkipped++;
                     $skippedIds[] = $vacancyId;
@@ -235,6 +285,13 @@ final class ApplyConsiderBatch
                     $skippedApplyNotes[$vacancyId] = $note;
                     // Сразу в «Скип TG», иначе параллельный/новый прогон снова дергает TG.
                     $this->appErrors?->markSkipped($resumeId, $vacancyId, $note);
+                    OpsEventLog::append('apply', sprintf(
+                        'скип TG %d/%d · %s — %s',
+                        $n,
+                        $total,
+                        $vacancyId,
+                        $note,
+                    ));
                 } else {
                     $failed++;
                     $errText = trim($result->message);
@@ -243,6 +300,21 @@ final class ApplyConsiderBatch
                         'vacancy_title' => $label,
                         'message' => $errText !== '' ? $errText : 'неизвестная ошибка',
                     ];
+                    OpsEventLog::append('apply', sprintf(
+                        'ошибка %d/%d · %s — %s',
+                        $n,
+                        $total,
+                        $vacancyId,
+                        $errText !== '' ? $errText : 'неизвестная ошибка',
+                    ));
+                    // Гостевая сессия: дальше те же 19 ложных «нет кнопки» — стоп.
+                    if ($this->isLoginRequiredMessage($errText)) {
+                        OpsEventLog::append(
+                            'apply',
+                            'Стоп пачки: нужен login (browser-сессия). Остальные вакансии не трогаю.',
+                        );
+                        break;
+                    }
                 }
             }
         } finally {
@@ -293,6 +365,16 @@ final class ApplyConsiderBatch
             'skipped_apply_notes' => $skippedApplyNotes,
             'skipped_details' => $skippedDetails,
         ];
+    }
+
+    private function isLoginRequiredMessage(string $message): bool
+    {
+        $m = mb_strtolower($message);
+
+        return str_contains($m, 'login')
+            || str_contains($m, 'browser-сессия')
+            || str_contains($m, 'нужен login')
+            || str_contains($m, 'гость');
     }
 
     /** Короткая подпись вакансии для отчёта об ошибке/пропуске. */

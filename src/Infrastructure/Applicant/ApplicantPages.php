@@ -34,11 +34,11 @@ final class ApplicantPages implements ApplicantPagesPort
     public function suitableSerpUrl(string $resumeId, int $page = 0): string
     {
         // Без order_by HH даёт relevance — тогда «стоп на первой старой» режет свежие ниже.
-        // items_on_page=50: меньше листов до maxIngest / окна возраста.
+        // 100/стр.: меньше goto при shallow (5 стр.) и при полном coverage.
         $url = self::VACANCY_SERP_BASE
             . '?resume=' . rawurlencode(trim($resumeId))
             . '&order_by=publication_time'
-            . '&items_on_page=50';
+            . '&items_on_page=100';
         $page = max(0, $page);
         if ($page > 0) {
             $url .= '&page=' . $page;
@@ -121,29 +121,50 @@ final class ApplicantPages implements ApplicantPagesPort
   if (document.querySelector('[data-qa="account-login-form"], [data-qa="applicant-login-card"], [data-qa="login"]')) {
     return { kind: 'login_required', items: [], total: null };
   }
+  // Гость: «Войти» + «Создать резюме» — ?resume= игнорируется, SERP = весь HH (~800k).
+  const guestChrome = /Создать резюме/.test(bodyText)
+    && /(?:^|\n)\s*Войти\s*(?:\n|$)/m.test(bodyText)
+    && !document.querySelector('[data-qa="mainmenu_applicant"], [data-qa="mainmenu__applicant"]');
+  if (guestChrome) {
+    return { kind: 'login_required', items: [], total: null };
+  }
+  const headerEls = [
+    document.querySelector('[data-qa="vacancies-search-header"] [data-qa="title"]'),
+    document.querySelector('[data-qa="vacancies-search-header"]'),
+    document.querySelector('[data-qa="title"]'),
+    document.querySelector('h1'),
+  ].filter(Boolean);
+  const headerText = headerEls.map(el => (el.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim()).join(' | ');
+  // Без логина H1 = «Найдено 845 442 вакансии» (без «подходящих») — это НЕ suitable.
+  const generalOnly = /найден[оа]?\s+[\d\s]+\s+ваканси/i.test(headerText)
+    && !/подходящих/i.test(headerText);
+  if (generalOnly) {
+    return { kind: 'login_required', items: [], total: null };
+  }
   const parseTotal = () => {
     // Не путать с пунктом меню «50 вакансий» (items_on_page).
     // Канон: «Найдено 769 подходящих вакансий для резюме».
-    const prefer = [
-      document.querySelector('[data-qa="vacancies-search-header"] [data-qa="title"]'),
-      document.querySelector('[data-qa="vacancies-search-header"]'),
-      document.querySelector('[data-qa="title"]'),
-      document.querySelector('h1'),
-    ].filter(Boolean);
     const take = (text) => {
       const t = (text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-      let m = t.match(/найден[оа]?\s+(\d[\d\s]*)\s+подходящих\s+ваканси/i);
-      if (!m) m = t.match(/найден[оа]?\s+(\d[\d\s]*)/i);
+      // Только «Найдено N подходящих …». Широкий «Найдено N» = весь HH.
+      const m = t.match(/найден[оа]?\s+(\d[\d\s]*)\s+подходящих\s+ваканси/i);
       if (!m) return null;
       const n = parseInt(m[1].replace(/[^\d]/g, ''), 10);
-      return Number.isFinite(n) && n > 0 ? n : null;
+      // Suitable на одно резюме — сотни/тысячи, не сотни тысяч.
+      if (!Number.isFinite(n) || n <= 0 || n > 50000) return null;
+      return n;
     };
-    for (const el of prefer) {
+    for (const el of headerEls) {
       const n = take(el.textContent);
       if (n !== null) return n;
     }
     return take(bodyText);
   };
+  const total = parseTotal();
+  // Suitable без заголовка «подходящих» не качаем — иначе снова охранники/банкиры.
+  if (total === null) {
+    return { kind: 'login_required', items: [], total: null };
+  }
   const cards = Array.from(document.querySelectorAll('[data-qa="vacancy-serp__vacancy"]'));
   const items = [];
   const seen = new Set();
@@ -181,13 +202,150 @@ final class ApplicantPages implements ApplicantPagesPort
       area_text: area || null,
     });
   }
-  return { kind: 'ok', items, total: parseTotal() };
+  return { kind: 'ok', items, total };
 }
 JS
         );
 
         if (!is_array($payload)) {
             throw new \RuntimeException('SERP returned invalid payload');
+        }
+        $kind = isset($payload['kind']) && is_string($payload['kind']) ? $payload['kind'] : 'invalid';
+        if ($kind === 'login_required') {
+            throw new \RuntimeException('login_required');
+        }
+        if ($kind === 'captcha_or_action_required') {
+            throw new \RuntimeException('captcha_or_action_required');
+        }
+
+        $out = [];
+        $rawItems = $payload['items'] ?? [];
+        if (!is_array($rawItems)) {
+            return ['items' => [], 'total' => null];
+        }
+        foreach ($rawItems as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $id = isset($row['external_id']) ? (string) $row['external_id'] : '';
+            $title = isset($row['title']) ? (string) $row['title'] : '';
+            $url = isset($row['url']) ? (string) $row['url'] : '';
+            $company = isset($row['company_name']) ? (string) $row['company_name'] : '';
+            $companyId = isset($row['company_external_id']) ? (string) $row['company_external_id'] : '';
+            if ($id === '' || $title === '' || $url === '' || $company === '' || $companyId === '') {
+                continue;
+            }
+            $out[] = new VacancyCard(
+                externalId: $id,
+                title: $title,
+                url: $url,
+                companyName: $company,
+                companyExternalId: $companyId,
+                salaryText: isset($row['salary_text']) && is_string($row['salary_text']) ? $row['salary_text'] : null,
+                areaText: isset($row['area_text']) && is_string($row['area_text']) ? $row['area_text'] : null,
+            );
+        }
+
+        $total = null;
+        if (isset($payload['total']) && is_numeric($payload['total'])) {
+            $total = max(0, (int) $payload['total']);
+        }
+
+        return ['items' => $out, 'total' => $total];
+    }
+
+    /**
+     * Keyword-SERP подработок: общий поиск HH (не suitable).
+     * H1 «Найдено N вакансий» без «подходящих» — норма; login/captcha — ошибки.
+     *
+     * @return array{items: list<VacancyCard>, total: int|null}
+     */
+    public function readKeywordSerpPage(PageInterface $page, string $serpUrl): array
+    {
+        $serpUrl = trim($serpUrl);
+        if ($serpUrl === '') {
+            throw new \InvalidArgumentException('SERP URL is empty');
+        }
+        $page->goto($serpUrl, ['waitUntil' => 'domcontentloaded']);
+        usleep(1_500_000);
+
+        $payload = $page->evaluate(
+            <<<'JS'
+() => {
+  const bodyText = ((document.body && document.body.innerText) || '').slice(0, 4000);
+  const title = document.title || '';
+  if (/ddos[\s_-]*guard/i.test(title) || /checking your browser/i.test(bodyText)) {
+    return { kind: 'captcha_or_action_required', items: [], total: null };
+  }
+  if (document.querySelector('[data-qa="account-login-form"], [data-qa="applicant-login-card"], [data-qa="login"]')) {
+    return { kind: 'login_required', items: [], total: null };
+  }
+  const headerEls = [
+    document.querySelector('[data-qa="vacancies-search-header"] [data-qa="title"]'),
+    document.querySelector('[data-qa="vacancies-search-header"]'),
+    document.querySelector('[data-qa="title"]'),
+    document.querySelector('h1'),
+  ].filter(Boolean);
+  const parseTotal = () => {
+    const take = (text) => {
+      const t = (text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      const m = t.match(/найден[оа]?\s+(\d[\d\s]*)\s+ваканси/i);
+      if (!m) return null;
+      const n = parseInt(m[1].replace(/[^\d]/g, ''), 10);
+      if (!Number.isFinite(n) || n < 0) return null;
+      return n;
+    };
+    for (const el of headerEls) {
+      const n = take(el.textContent);
+      if (n !== null) return n;
+    }
+    return take(bodyText);
+  };
+  const total = parseTotal();
+  const cards = Array.from(document.querySelectorAll('[data-qa="vacancy-serp__vacancy"]'));
+  const items = [];
+  const seen = new Set();
+  for (const card of cards) {
+    const link = card.querySelector('a[data-qa="serp-item__title"]')
+      || card.querySelector('a[href*="/vacancy/"]');
+    const href = link ? (link.getAttribute('href') || '') : '';
+    const m = href.match(/\/vacancy\/(\d+)/);
+    if (!m || seen.has(m[1])) continue;
+    seen.add(m[1]);
+    const titleText = (link.textContent || '').trim().replace(/\s+/g, ' ');
+    if (!titleText) continue;
+    const companyNode = card.querySelector('[data-qa="vacancy-serp__vacancy-employer"]')
+      || card.querySelector('a[data-qa="vacancy-serp__vacancy-employer"]')
+      || card.querySelector('[class*="company"] a');
+    const companyName = companyNode
+      ? (companyNode.textContent || '').trim().replace(/\s+/g, ' ')
+      : 'Неизвестный работодатель';
+    const companyHref = companyNode ? (companyNode.getAttribute('href') || '') : '';
+    const companyMatch = companyHref.match(/\/employer\/(\d+)/);
+    const companyId = companyMatch ? companyMatch[1] : ('name:' + companyName.slice(0, 80));
+    const salaryNode = card.querySelector('[data-qa="vacancy-serp__vacancy-compensation"]');
+    const salary = salaryNode ? (salaryNode.textContent || '').trim().replace(/\s+/g, ' ') : null;
+    const areaNode = card.querySelector('[data-qa="vacancy-serp__vacancy-address"]')
+      || card.querySelector('[data-qa="vacancy-serp__meta-address"]');
+    const area = areaNode ? (areaNode.textContent || '').trim().replace(/\s+/g, ' ') : null;
+    const absUrl = href.startsWith('http') ? href.split('?')[0] : ('https://hh.ru' + href.split('?')[0]);
+    items.push({
+      external_id: m[1],
+      title: titleText,
+      url: absUrl,
+      company_name: companyName || 'Неизвестный работодатель',
+      company_external_id: companyId,
+      salary_text: salary || null,
+      area_text: area || null,
+    });
+  }
+  return { kind: 'ok', items, total };
+}
+JS
+        );
+
+        if (!is_array($payload)) {
+            throw new \RuntimeException('Keyword SERP returned invalid payload');
         }
         $kind = isset($payload['kind']) && is_string($payload['kind']) ? $payload['kind'] : 'invalid';
         if ($kind === 'login_required') {
@@ -307,9 +465,56 @@ JS
     return uniqSkills(nodes.map((n) => n.textContent || ''));
   };
 
+  const stripLabel = (raw, labels) => {
+    let t = normalize(raw);
+    for (const lab of labels) {
+      const esc = lab.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      t = t.replace(new RegExp('^' + esc + '\\s*[:.]?\\s*', 'i'), '');
+      // Magritte: «Тип занятостиПолная…» без пробела после label.
+      t = t.replace(new RegExp('^' + esc + '(?=\\S)', 'i'), '');
+    }
+    return t.trim();
+  };
+  // Magritte: строки «Где работать / График / Условия» + значение справа/ниже.
+  const factByLabel = (label) => {
+    const want = label.toLowerCase();
+    const nodes = [...document.querySelectorAll('div, span, dt, dd, li, p')];
+    for (const el of nodes) {
+      if (!el || el.children.length > 6) continue;
+      const own = normalize(el.childNodes.length
+        ? [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ')
+        : '');
+      const full = normalize(el.textContent || '');
+      if (own.toLowerCase() === want || full.toLowerCase() === want) {
+        const next = el.nextElementSibling;
+        if (next) {
+          const v = normalize(next.innerText || next.textContent || '');
+          if (v && v.toLowerCase() !== want) return v;
+        }
+        const parent = el.parentElement;
+        if (parent) {
+          const kids = [...parent.children];
+          const idx = kids.indexOf(el);
+          if (idx >= 0 && kids[idx + 1]) {
+            const v = normalize(kids[idx + 1].innerText || kids[idx + 1].textContent || '');
+            if (v && v.toLowerCase() !== want) return v;
+          }
+        }
+      }
+      // «Где работатьМосква…» в одном узле
+      if (full.toLowerCase().startsWith(want) && full.length > want.length + 2) {
+        return stripLabel(full, [label]);
+      }
+    }
+    // Fallback: текст страницы label\\nvalue
+    const body = (document.body && document.body.innerText) || '';
+    const re = new RegExp(label + '\\s*\\n\\s*([^\\n]+)', 'i');
+    const m = body.match(re);
+    return m ? normalize(m[1]) : '';
+  };
+
   const desc = document.querySelector('[data-qa="vacancy-description"]')
-    || document.querySelector('.vacancy-description')
-    || document.querySelector('[data-qa="vacancy-page"]');
+    || document.querySelector('.vacancy-description');
   let text = desc ? (desc.innerText || '').trim() : '';
   text = text.replace(/\n{3,}/g, '\n\n');
   if (text.length > 50000) {
@@ -317,25 +522,118 @@ JS
   }
   const titleNode = document.querySelector('[data-qa="vacancy-title"]')
     || document.querySelector('h1');
-  const title = titleNode ? (titleNode.textContent || '').trim().replace(/\s+/g, ' ') : '';
+  const title = titleNode ? normalize(titleNode.textContent || '') : '';
   const employer = document.querySelector('[data-qa="vacancy-company-name"]')
     || document.querySelector('[data-qa="bloko-header-2"] a');
-  const companyName = employer ? (employer.textContent || '').trim().replace(/\s+/g, ' ') : '';
+  const companyName = employer ? normalize(employer.textContent || '') : '';
   const companyHref = employer ? (employer.getAttribute('href') || '') : '';
   const companyMatch = companyHref.match(/\/employer\/(\d+)/);
   const salaryNode = document.querySelector('[data-qa="vacancy-salary"]')
-    || document.querySelector('[data-qa="vacancy-salary-compensation"]');
-  const expNode = document.querySelector('[data-qa="vacancy-experience"]');
+    || document.querySelector('[data-qa="vacancy-salary-compensation"]')
+    || document.querySelector('[data-qa="vacancy-salary-compensation-title"]');
+  const expNode = document.querySelector('[data-qa="vacancy-experience"]')
+    || document.querySelector('[data-qa="work-experience-text"]');
   const empNode = document.querySelector('[data-qa="vacancy-employment"]')
     || document.querySelector('[data-qa="common-employment-text"]');
   const scheduleNode = document.querySelector('[data-qa="vacancy-work-schedule"]')
-    || document.querySelector('[data-qa="work-schedule"]');
+    || document.querySelector('[data-qa="work-schedule"]')
+    || document.querySelector('[data-qa="work-schedule-by-days-text"]');
+  const hoursNode = document.querySelector('[data-qa="working-hours-text"]');
+  const hiringNode = document.querySelector('[data-qa="vacancy-hiring-formats"]');
+  const workFormatNode = document.querySelector('[data-qa="work-formats-text"]');
+  const addressNode = document.querySelector('[data-qa="vacancy-view-raw-address"]')
+    || document.querySelector('[data-qa="vacancy-address-with-map"]');
   let keySkills = skillsFromLux();
   if (keySkills.length === 0) {
     keySkills = skillsFromDom();
   }
-  const bodySlice = ((document.body && document.body.innerText) || '').slice(0, 12000);
-  const pubMatch = bodySlice.match(/Вакансия опубликована\s+(\d{1,2}\s+[А-Яа-яЁё]+\s+\d{4})/i);
+  const bodySlice = ((document.body && document.body.innerText) || '').slice(0, 16000);
+  let publishedText = null;
+  const pubM = bodySlice.match(
+    /(?:вакансия\s+)?опубликована\s+(\d{1,2}\.\d{2}\.\d{4}|\d{1,2}\s+[А-Яа-яЁё]+\s+\d{4})/i
+  );
+  if (pubM) publishedText = pubM[0];
+  let viewersText = null;
+  const viewM = bodySlice.match(/Сейчас смотрят\s+\d+[^\n·]{0,30}/i);
+  if (viewM) viewersText = normalize(viewM[0]);
+
+  // Magritte: «Где работать / График / Условия»; иначе — классические data-qa.
+  const whereRaw = factByLabel('Где работать');
+  const scheduleRaw = factByLabel('График');
+  const conditionsRaw = factByLabel('Условия');
+
+  let areaText = whereRaw ? whereRaw.split('·')[0].trim() : '';
+  if (areaText) {
+    areaText = areaText.replace(/\s+и ещё\s+\d+.*$/i, '').trim();
+  }
+  if (!areaText && addressNode) {
+    const addr = normalize(addressNode.innerText || addressNode.textContent || '');
+    areaText = addr.split(',')[0].trim();
+  }
+
+  let salaryText = salaryNode ? normalize(salaryNode.textContent || '') : '';
+  if (!salaryText) {
+    const sm = bodySlice.match(/(от|до)?\s*\d[\d\s]{2,}\s*₽[^\\n]{0,40}/);
+    if (sm) salaryText = normalize(sm[0]);
+  }
+
+  let employmentText = empNode ? stripLabel(empNode.textContent || '', ['Тип занятости', 'Занятость']) : '';
+  let scheduleText = scheduleNode
+    ? stripLabel(scheduleNode.innerText || scheduleNode.textContent || '', ['График работы', 'График'])
+    : '';
+  // Magritte «График» — длинная строка с занятостью/часами; короткое «5/2» с классики не считать Magritte.
+  const scheduleLooksMagritte = !!(scheduleRaw && (/·/.test(scheduleRaw) || /занятость|рабочие\s+часы/i.test(scheduleRaw)));
+  if (scheduleLooksMagritte) {
+    // «Полная занятость · График 5/2 · Рабочие часы 8»
+    const bits = scheduleRaw.split(/\s*·\s*/).map((s) => s.trim()).filter(Boolean);
+    if (!employmentText && bits[0]) employmentText = bits[0];
+    const rest = bits.slice(employmentText && bits[0] === employmentText ? 1 : 0);
+    if (rest.length) scheduleText = rest.join(' · ');
+    else if (!scheduleText) scheduleText = scheduleRaw;
+  } else {
+    // Классика: «График: 5/2» + «Рабочие часы: 8» → как Magritte.
+    const parts = [];
+    if (scheduleText) parts.push(/^график/i.test(scheduleText) ? scheduleText : ('График ' + scheduleText));
+    const hoursRaw = hoursNode ? stripLabel(hoursNode.innerText || hoursNode.textContent || '', ['Рабочие часы']) : '';
+    if (hoursRaw) parts.push(/^рабочие/i.test(hoursRaw) ? hoursRaw : ('Рабочие часы ' + hoursRaw));
+    if (parts.length) scheduleText = parts.join(' · ');
+  }
+
+  let experienceText = expNode ? stripLabel(expNode.textContent || '', ['Опыт работы', 'Опыт']) : '';
+  let workFormatText = '';
+  let conditionsText = conditionsRaw || '';
+  if (conditionsRaw) {
+    const bits = conditionsRaw.split(/\s*·\s*/).map((s) => s.trim()).filter(Boolean);
+    for (const b of bits) {
+      if (/^опыт/i.test(b) && !experienceText) {
+        experienceText = stripLabel(b, ['Опыт работы', 'Опыт']);
+      } else if (/трудовой договор|гпх|самозанят|ип/i.test(b)) {
+        // leave in conditions
+      } else if (/удал|гибрид|офис|на месте работодателя|разъезд/i.test(b)) {
+        workFormatText = b;
+      }
+    }
+  } else {
+    // Классика: опыт + оформление + формат → строка «Условия».
+    const hiring = hiringNode
+      ? stripLabel(hiringNode.innerText || hiringNode.textContent || '', ['Оформление'])
+      : '';
+    workFormatText = workFormatNode
+      ? stripLabel(workFormatNode.innerText || workFormatNode.textContent || '', ['Формат работы'])
+      : '';
+    const condBits = [];
+    if (experienceText) condBits.push(/^опыт/i.test(experienceText) ? experienceText : ('Опыт ' + experienceText));
+    if (hiring) condBits.push(hiring);
+    if (workFormatText) {
+      const wf = /^(работа|удал|гибрид|офис)/i.test(workFormatText)
+        ? workFormatText
+        : ('Работа ' + workFormatText);
+      workFormatText = wf;
+      condBits.push(wf);
+    }
+    if (condBits.length) conditionsText = condBits.join(' · ');
+  }
+
   // Закрыта/архив: «В архиве с 13 ноября…» часто без слова «вакансия»; иногда влипает в h1.
   const unavailable = /вам недоступна эта вакансия|вакансия\s+(не найдена|снята с публикации|в архиве)|в архиве с\s+\d{1,2}/i
     .test(bodySlice + '\n' + title);
@@ -346,11 +644,15 @@ JS
     description: text || null,
     body_text: bodySlice,
     key_skills: keySkills,
-    salary_text: salaryNode ? (salaryNode.textContent || '').trim().replace(/\s+/g, ' ') : null,
-    experience_text: expNode ? (expNode.textContent || '').trim().replace(/\s+/g, ' ') : null,
-    employment_text: empNode ? (empNode.textContent || '').trim().replace(/\s+/g, ' ') : null,
-    schedule_text: scheduleNode ? (scheduleNode.textContent || '').trim().replace(/\s+/g, ' ') : null,
-    published_text: pubMatch ? pubMatch[1] : null,
+    salary_text: salaryText || null,
+    area_text: areaText || null,
+    experience_text: experienceText || null,
+    employment_text: employmentText || null,
+    schedule_text: scheduleText || null,
+    work_format_text: workFormatText || null,
+    conditions_text: conditionsText || null,
+    published_text: publishedText,
+    viewers_text: viewersText,
     unavailable,
     // [data-qa="login"] слишком широкий (ссылки в шапке) — как в inspectVacancyApplyState.
     looksLogin: !unavailable && !!document.querySelector(
@@ -430,6 +732,11 @@ JS);
             : '';
         $publishedAt = $publishedRaw !== '' ? VacancyPublishedAt::parse($publishedRaw) : null;
 
+        $areaFromPage = isset($payload['area_text']) && is_string($payload['area_text'])
+            ? trim($payload['area_text'])
+            : '';
+        $areaText = $areaFromPage !== '' ? $areaFromPage : $card->areaText;
+
         return new VacancyDetail(
             externalId: $card->externalId,
             title: $title,
@@ -440,7 +747,7 @@ JS);
             salaryText: isset($payload['salary_text']) && is_string($payload['salary_text'])
                 ? $payload['salary_text']
                 : $card->salaryText,
-            areaText: $card->areaText,
+            areaText: $areaText,
             employmentText: isset($payload['employment_text']) && is_string($payload['employment_text'])
                 ? $payload['employment_text']
                 : null,
@@ -450,8 +757,17 @@ JS);
             experienceText: isset($payload['experience_text']) && is_string($payload['experience_text'])
                 ? $payload['experience_text']
                 : null,
+            workFormatText: isset($payload['work_format_text']) && is_string($payload['work_format_text'])
+                ? $payload['work_format_text']
+                : null,
+            conditionsText: isset($payload['conditions_text']) && is_string($payload['conditions_text'])
+                ? $payload['conditions_text']
+                : null,
             keySkills: $keySkills,
             publishedAt: $publishedAt,
+            viewersText: isset($payload['viewers_text']) && is_string($payload['viewers_text'])
+                ? $payload['viewers_text']
+                : null,
         );
     }
 
@@ -503,6 +819,64 @@ JS);
         }
 
         return $text;
+    }
+
+    /**
+     * PDF через тот же UI-конвертер, что «Скачать → Adobe Reader • pdf».
+     *
+     * @return array{bytes: string, filename: string}
+     */
+    public function readResumePdf(PageInterface $page, string $externalId, string $title): array
+    {
+        $externalId = trim($externalId);
+        $title = trim($title);
+        if ($externalId === '' || $title === '') {
+            throw new \InvalidArgumentException('Resume id/title is empty');
+        }
+
+        $url = 'https://hh.ru/resume_converter/' . rawurlencode($title)
+            . '.pdf?hash=' . rawurlencode($externalId)
+            . '&type=pdf&hhtmSource=profile';
+
+        $response = $page->context()->request()->get($url, [
+            'timeout' => 60_000,
+            'failOnStatusCode' => false,
+        ]);
+        $status = $response->status();
+        $bytes = $response->body();
+        $contentType = '';
+        foreach ($response->headers() as $k => $v) {
+            if (strtolower((string) $k) === 'content-type') {
+                $contentType = (string) $v;
+                break;
+            }
+        }
+
+        if ($status < 200 || $status >= 300) {
+            throw new \RuntimeException('Resume PDF HTTP ' . $status . ' for ' . $externalId);
+        }
+        if ($bytes === '' || !str_starts_with($bytes, '%PDF')) {
+            // Иногда конвертер отдаёт HTML login / капчу — проверим через страницу.
+            $page->goto($url, ['waitUntil' => 'domcontentloaded']);
+            usleep(500_000);
+            $looksLogin = (bool) $page->evaluate(<<<'JS'
+() => !!document.querySelector(
+  '[data-qa="account-login-form"], [data-qa="applicant-login-card"], [data-qa="login"]'
+)
+JS);
+            if ($looksLogin) {
+                throw new \RuntimeException('login_required');
+            }
+            throw new \RuntimeException(
+                'Resume PDF empty or not PDF for ' . $externalId
+                . ($contentType !== '' ? ' (content-type=' . $contentType . ')' : ''),
+            );
+        }
+
+        $safe = preg_replace('/[^\p{L}\p{N}\-_ .]+/u', '_', $title) ?: 'resume';
+        $filename = trim($safe, '._ ') . '.pdf';
+
+        return ['bytes' => $bytes, 'filename' => $filename];
     }
 
     /** Снимок списка резюме (или сигнал login/captcha). */
@@ -711,6 +1085,15 @@ JS);
         $list = $this->readResumes($page);
 
         return $list->kind === ResumeListKind::Ok && $list->items !== [];
+    }
+
+    public function requireLoggedIn(PageInterface $page): void
+    {
+        $page->goto(self::RESUMES_URL, ['waitUntil' => 'domcontentloaded']);
+        usleep(1_500_000);
+        if (!$this->looksLoggedIn($page)) {
+            throw new \RuntimeException('login_required');
+        }
     }
 
     /**
@@ -1265,6 +1648,62 @@ JS);
         return $this->captcha !== null && $this->captcha->enabled();
     }
 
+    /** Публично: login / apply — один солвер (2captcha → TG). */
+    public function solveCaptchaIfPresent(PageInterface $page, string $context = ''): bool
+    {
+        return $this->trySolveCaptcha($page, $context);
+    }
+
+    /**
+     * Bot-wall на /vacancy/{id}: клик «не робот» → image-captcha солвер (auto → TG).
+     * Не для батча SERP подряд — только rehydrate / разовая разблокировка сессии.
+     */
+    public function clearBotWallIfPresent(PageInterface $page, string $context = ''): bool
+    {
+        if (!CaptchaForm::pageLooksLikeBotWall($page) && !CaptchaForm::pageHasCaptcha($page)) {
+            return true;
+        }
+
+        $diag = $page->evaluate(<<<'JS'
+() => {
+  const buttons = [...document.querySelectorAll('button, a, [role="button"], input[type="submit"], label')]
+    .map((b) => ((b.innerText || b.value || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 25);
+  return {
+    url: location.href,
+    title: document.title || '',
+    h1: ((document.querySelector('h1') || {}).innerText || '').slice(0, 160),
+    body: ((document.body && document.body.innerText) || '').slice(0, 500),
+    buttons,
+  };
+}
+JS);
+        if (is_array($diag)) {
+            fwrite(STDERR, 'BOT_WALL diag: ' . json_encode($diag, JSON_UNESCAPED_UNICODE) . "\n");
+        }
+        try {
+            $page->screenshot(dirname(__DIR__, 3) . '/data/cache/bot_wall_last.png');
+        } catch (\Throwable) {
+        }
+
+        if (CaptchaForm::tryClickNotRobot($page)) {
+            usleep(2_000_000);
+            if (!CaptchaForm::pageLooksLikeBotWall($page) && !CaptchaForm::pageHasCaptcha($page)) {
+                return true;
+            }
+        }
+
+        // Image-капча есть — auto/TG. Soft wall без img — не дёргаем TG зря.
+        if (CaptchaForm::pageHasCaptcha($page) && $this->trySolveCaptcha($page, $context !== '' ? $context : 'bot-wall')) {
+            usleep(1_500_000);
+
+            return !CaptchaForm::pageLooksLikeBotWall($page) && !CaptchaForm::pageHasCaptcha($page);
+        }
+
+        return !CaptchaForm::pageLooksLikeBotWall($page) && !CaptchaForm::pageHasCaptcha($page);
+    }
+
     private function trySolveCaptcha(PageInterface $page, string $context): bool
     {
         if (!$this->captchaEnabled()) {
@@ -1275,6 +1714,7 @@ JS);
         $deadline = hrtime(true) + 12_000_000_000;
         while (true) {
             if (CaptchaForm::pageHasCaptcha($page)
+                || CaptchaForm::pageLooksLikeBotWall($page)
                 || $this->inspectLooksLikeCaptchaChallenge($page)) {
                 break;
             }
@@ -1282,6 +1722,15 @@ JS);
                 return false;
             }
             usleep(1_000_000);
+        }
+
+        // Soft wall без img — сначала клик, потом ImageToText.
+        if (!CaptchaForm::pageHasCaptcha($page) && CaptchaForm::pageLooksLikeBotWall($page)) {
+            CaptchaForm::tryClickNotRobot($page);
+            usleep(1_500_000);
+            if (!CaptchaForm::pageHasCaptcha($page)) {
+                return !CaptchaForm::pageLooksLikeBotWall($page);
+            }
         }
 
         return $this->captcha->tryResolve($page, $context);
@@ -1350,7 +1799,7 @@ JS);
   const captchaInput = document.querySelector(
     'input[placeholder*="картинки" i], input[name*="captcha" i], input[data-qa*="captcha" i]'
   );
-  if (captchaEl || captchaInput || /пройдите\s+капчу|hhcaptcha|я не робот/.test(text)) {
+  if (captchaEl || captchaInput || /пройдите\s+капчу|hhcaptcha/.test(text)) {
     return { kind: 'captcha' };
   }
   if (!root) {
@@ -1398,9 +1847,21 @@ JS);
   const loginForm = document.querySelector(
     '[data-qa="account-login-form"], [data-qa="applicant-login-card"]'
   );
-  // [data-qa="login"] слишком широкий — ловит ссылки в шапке.
-  if (loginForm) {
-    return { kind: 'login_required' };
+  // Аноним: «Войти» в шапке / форма телефона вместо отклика — CTA «Откликнуться» всё равно есть.
+  const anonHeader = !!(
+    document.querySelector('[data-qa="login mainmenu_loginButton"], a[data-qa="login"]')
+    || document.querySelector('[data-qa="signup"], [data-qa="mainmenu_anonMobileMenu-button"]')
+  );
+  const anonPhoneGate = !!(
+    document.querySelector('[data-qa="account-signup-submit"]')
+    || /напишите телефон,\s*чтобы работодатель/i.test(bodyText)
+  );
+  // [data-qa="login"] слишком широкий — ловит ссылки в шапке; здесь смотрим явные anon-маркеры.
+  if (loginForm || anonHeader || anonPhoneGate) {
+    return {
+      kind: 'login_required',
+      message: 'Нужен login (browser-сессия): HH показывает гостя («Войти» / телефон).',
+    };
   }
   const alreadyRe = /откликнулись|отклик отправлен|вы откликнулись|отклик направлен|отклик получен/;
   // Блок статуса отклика (не только текст кнопки) — Magritte иногда оставляет старый CTA.
@@ -1849,6 +2310,39 @@ JS
         }
 
         return $out;
+    }
+
+    /**
+     * Полная история сообщений чата через chatik /chat_data (без mark_read / notify_chat_opened).
+     * Пагинация: в ответе бывает `chat.messages.hasMore`; отдельного стабильного cursor API
+     * в пробах не подтверждено — длинные треды могут быть усечены одним ответом.
+     *
+     * @return array<string, mixed>
+     */
+    public function fetchChatData(PageInterface $page, string $chatId): array
+    {
+        $chatId = trim($chatId);
+        if ($chatId === '') {
+            throw new \InvalidArgumentException('chatId пуст');
+        }
+        $url = 'https://chatik.hh.ru/chatik/api/chat_data?chatId='
+            . rawurlencode($chatId)
+            . '&reason=connect&do_not_track_session_events=true';
+        $response = $page->context()->request()->get($url, [
+            'headers' => ['Accept' => 'application/json'],
+        ]);
+        $status = $response->status();
+        $data = $response->json();
+        if ($status >= 400 || !is_array($data)) {
+            throw new \RuntimeException(
+                'chatik chat_data HTTP ' . $status . ' для chatId=' . $chatId,
+            );
+        }
+        if (!isset($data['chat']) || !is_array($data['chat'])) {
+            throw new \RuntimeException('chatik chat_data: нет chat для chatId=' . $chatId);
+        }
+
+        return $data;
     }
 
     /**

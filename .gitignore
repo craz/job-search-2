@@ -11,3 +11,50 @@
 /var/
 **/__pycache__/
 *.py[cod]
+
+# Переписки / ПДн (журналы с реальными сообщениями HH)
+**/event_journal.jsonl
+**/chat_inbound_*.jsonl
+**/chat_inbound_events.jsonl
+**/chat_inbound_raw.jsonl
+**/chat_inbound_tg.jsonl
+T02.9_resume_experiment/event_journal.jsonl
+T02.9_resume_experiment/**/event_journal*.jsonl
+T02.9_resume_experiment/checkpoints/**/applications_evidence.jsonl
+T02.9_resume_experiment/**/applications_evidence.jsonl
+
+# Local archives / analytics dumps (not product source)
+*.zip
+T01_analytics_export/
+T01.1_reconstructed/
+T02_skills_research/
+T02.8.1_skills_research/
+T06.1/logs/
+T02.9_resume_experiment/
+T02.9*.sha256
+T02.9*_SHA256SUMS.txt
+*_SHA256SUMS.txt
+*.sha256
+**/hh_storage_state.json
+**/*storageState*.json
+**/*.api_key
+**/.devai/
+*.db
+*.db-wal
+*.db-shm
+
+# Эксперименты / артефакты приёмки (локально; не в git)
+T02.9_resume_experiment/
+T02.9*.sha256
+T02.9*_SHA256SUMS.txt
+*_SHA256SUMS.txt
+*.sha256
+
+# Browser / local DB / keys (на случай вне data/)
+**/hh_storage_state.json
+**/*storageState*.json
+**/*.api_key
+**/.devai/
+*.db
+*.db-wal
+*.db-shm

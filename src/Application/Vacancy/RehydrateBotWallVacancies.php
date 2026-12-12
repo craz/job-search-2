@@ -10,11 +10,14 @@ use JobSearch\Domain\Core\CoreException;
 use JobSearch\Domain\Vacancy\HhBotWall;
 use JobSearch\Domain\Vacancy\HhVacancyClosed;
 use JobSearch\Domain\Vacancy\VacancyCard;
+use JobSearch\Domain\Vacancy\VacancyDetail;
 use JobSearch\Infrastructure\Cache\Cache;
+use Playwright\Page\PageInterface;
 
 /**
  * Прямая перекачка detail для id из bot_wall_rehydrate (без SERP).
- * Капча → оставляем в очереди, без TG. Успех → ingest + force rescore.
+ * Bot-wall → clearBotWallIfPresent (клик/auto/TG) → retry; иначе очередь.
+ * Успех → ingest + force rescore.
  */
 final class RehydrateBotWallVacancies
 {
@@ -22,7 +25,7 @@ final class RehydrateBotWallVacancies
     private const STOP_AFTER_CONSECUTIVE_CAPTCHA = 5;
 
     /** Пауза между detail, чтобы реже ловить капчу. */
-    private const PAUSE_US = 2_000_000;
+    private const PAUSE_US = 2_500_000;
 
     public function __construct(
         private readonly BrowserGateway $browser,
@@ -86,6 +89,7 @@ final class RehydrateBotWallVacancies
         $context = $this->browser->openChromium($storageStatePath);
         try {
             $page = $context->newPage();
+            $this->pages->requireLoggedIn($page);
             foreach ($ids as $i => $ext) {
                 $n = $i + 1;
                 if ($onProgress !== null) {
@@ -104,7 +108,7 @@ final class RehydrateBotWallVacancies
                 );
 
                 try {
-                    $detail = $this->pages->readVacancyDetail($page, $card);
+                    $detail = $this->readDetailClearingWall($page, $card, $n, $total, $onProgress);
                 } catch (\Throwable $e) {
                     $msg = $e->getMessage();
                     if (str_contains($msg, 'captcha_or_action_required')) {
@@ -214,6 +218,35 @@ final class RehydrateBotWallVacancies
             'failed' => $failed,
             'left' => $left,
         ];
+    }
+
+    /**
+     * Detail; при bot-wall — clearBotWallIfPresent + один retry.
+     *
+     * @param (callable(int, int, string, string): void)|null $onProgress
+     */
+    private function readDetailClearingWall(
+        PageInterface $page,
+        VacancyCard $card,
+        int $n,
+        int $total,
+        ?callable $onProgress,
+    ): VacancyDetail {
+        try {
+            return $this->pages->readVacancyDetail($page, $card);
+        } catch (\Throwable $e) {
+            if (!str_contains($e->getMessage(), 'captcha_or_action_required')) {
+                throw $e;
+            }
+        }
+
+        if ($onProgress !== null) {
+            $onProgress($n, $total, $card->externalId, 'Bot-wall — снимаю капчу…');
+        }
+        $this->pages->clearBotWallIfPresent($page, 'rehydrate ' . $card->externalId);
+        usleep(1_200_000);
+
+        return $this->pages->readVacancyDetail($page, $card);
     }
 
     private function firstResumeId(): string

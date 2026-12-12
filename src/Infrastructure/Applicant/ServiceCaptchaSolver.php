@@ -5,6 +5,7 @@ namespace JobSearch\Infrastructure\Applicant;
 
 use JobSearch\Domain\Applicant\CaptchaSolver;
 use JobSearch\Infrastructure\Config\Config;
+use JobSearch\Infrastructure\Job\OpsEventLog;
 use JobSearch\Infrastructure\Telegram\TelegramDmClient;
 use Playwright\Page\PageInterface;
 
@@ -97,12 +98,19 @@ final class ServiceCaptchaSolver implements CaptchaSolver
                 return true;
             }
         } catch (\Throwable $e) {
-            fwrite(STDERR, 'CAPTCHA_AUTO fail: ' . $e->getMessage() . "\n");
+            $this->log('CAPTCHA_AUTO fail: ' . $e->getMessage() . "\n");
             $this->logMeta('auto_fail', $context, ['error' => $e->getMessage()]);
         }
 
+        // Не эскалировать в TG, если модалки уже нет (ложный детект / ушла).
+        if (!CaptchaForm::pageHasCaptcha($page)) {
+            $this->log("CAPTCHA_AUTO: капчи уже нет — TG skip\n");
+
+            return true;
+        }
+
         if ($this->fallback !== null && $this->fallback->enabled()) {
-            fwrite(STDERR, "CAPTCHA_AUTO → fallback TG\n");
+            $this->log("CAPTCHA_AUTO → fallback TG\n");
             $this->logMeta('fallback_tg', $context, []);
 
             return $this->fallback->tryResolve($page, $context);
@@ -136,7 +144,7 @@ final class ServiceCaptchaSolver implements CaptchaSolver
                     }
                 }
 
-                fwrite(STDERR, "CAPTCHA_AUTO attempt {$attempt}/{$this->maxAttempts}: {$this->providerLabel} ImageToText\n");
+                $this->log("CAPTCHA_AUTO attempt {$attempt}/{$this->maxAttempts}: {$this->providerLabel} ImageToText\n");
                 $this->logOut('solve_request', $context, $vacancyId, [
                     'attempt' => $attempt,
                     'path' => basename($shot),
@@ -146,12 +154,12 @@ final class ServiceCaptchaSolver implements CaptchaSolver
                 $solved = $this->solveImageToText($shot);
                 $code = trim($solved['text']);
                 if ($code === '') {
-                    fwrite(STDERR, "CAPTCHA_AUTO empty code from API\n");
+                    $this->log("CAPTCHA_AUTO empty code from API\n");
                     CaptchaForm::refreshImage($page);
                     continue;
                 }
 
-                fwrite(STDERR, 'CAPTCHA_AUTO code received (' . mb_strlen($code) . " chars), typing\n");
+                $this->log('CAPTCHA_AUTO code received (' . mb_strlen($code) . " chars), typing\n");
                 $this->logIn($code, $context, $vacancyId, [
                     'attempt' => $attempt,
                     'provider' => $this->providerLabel,
@@ -170,8 +178,10 @@ final class ServiceCaptchaSolver implements CaptchaSolver
                         'task_id' => $solved['task_id'],
                         'provider' => $this->providerLabel,
                     ]);
+                    $okMsg = $this->okMessage($solved['cost'], $balance);
+                    $this->log($okMsg);
                     try {
-                        $this->dm?->sendMessage($this->okMessage($solved['cost'], $balance));
+                        $this->dm?->sendMessage($okMsg);
                     } catch (\Throwable) {
                         // ignore
                     }
@@ -179,7 +189,7 @@ final class ServiceCaptchaSolver implements CaptchaSolver
                     return true;
                 }
 
-                fwrite(STDERR, "CAPTCHA_AUTO code rejected by HH, retry\n");
+                $this->log("CAPTCHA_AUTO code rejected by HH, retry\n");
                 $this->logMeta('auto_rejected', $context, [
                     'attempt' => $attempt,
                     'cost' => $solved['cost'],
@@ -314,7 +324,7 @@ final class ServiceCaptchaSolver implements CaptchaSolver
         try {
             $res = $this->postJson('/getBalance', ['clientKey' => $this->apiKey]);
         } catch (\Throwable $e) {
-            fwrite(STDERR, 'CAPTCHA_AUTO balance: ' . $e->getMessage() . "\n");
+            $this->log('CAPTCHA_AUTO balance: ' . $e->getMessage() . "\n");
 
             return null;
         }
@@ -369,5 +379,15 @@ final class ServiceCaptchaSolver implements CaptchaSolver
     private static function envTruthy(string $raw): bool
     {
         return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
+    }
+
+    private function log(string $message): void
+    {
+        $message = rtrim($message, "\n");
+        if ($message === '') {
+            return;
+        }
+        fwrite(STDERR, $message . "\n");
+        OpsEventLog::append('captcha', $message);
     }
 }

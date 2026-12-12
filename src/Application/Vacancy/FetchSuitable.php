@@ -29,6 +29,15 @@ final class FetchSuitable
     /** Потолок скачиваний на резюме за один run (защита от бесконечного SERP). */
     public const DEFAULT_MAX_INGEST = 40;
 
+    /** Полный проход: страниц SERP под ingest (100 карточек/стр.). */
+    public const DEFAULT_MAX_INGEST_PAGES = 12;
+
+    /** Получасовой shallow: только свежий хвост (publication_time). */
+    public const SHALLOW_MAX_INGEST_PAGES = 5;
+
+    /** Полный coverage ids-only: потолок страниц SERP. */
+    public const FULL_COVERAGE_MAX_PAGES = 40;
+
     /** @var array<string, list<string>> external_id → resume_ids */
     private array $peerIndex = [];
 
@@ -39,6 +48,9 @@ final class FetchSuitable
      * @var array<string, true>
      */
     private array $hydratedKnown = [];
+
+    /** @var array<string, string> external_id → Core vacancy UUID */
+    private array $hydratedKnownCoreIds = [];
 
     /** @var array<string, string> resume_id → title */
     private array $resumeTitles = [];
@@ -81,6 +93,8 @@ final class FetchSuitable
         ?callable $countConsider = null,
         ?callable $afterIngestScore = null,
         int $maxIngestPerResume = self::DEFAULT_MAX_INGEST,
+        int $maxIngestPages = self::DEFAULT_MAX_INGEST_PAGES,
+        bool $fullCoverage = false,
     ): array {
         if (!is_readable($storageStatePath)) {
             throw new \RuntimeException('login_required');
@@ -91,6 +105,7 @@ final class FetchSuitable
 
         $targetConsider = max(1, $targetConsider);
         $maxIngestPerResume = max(1, $maxIngestPerResume);
+        $maxIngestPages = max(1, $maxIngestPages);
 
         $this->resumeTitles = $this->normalizeResumeTitles($resumes);
         $this->loadPeerState();
@@ -98,6 +113,8 @@ final class FetchSuitable
         $context = $this->browser->openChromium($storageStatePath);
         try {
             $page = $context->newPage();
+            // Без логина HH игнорирует ?resume= → весь поиск; ничего не качаем.
+            $this->pages->requireLoggedIn($page);
             $batches = [];
             $ingestedTotal = 0;
             $failedTotal = 0;
@@ -135,6 +152,8 @@ final class FetchSuitable
                             );
                         }
                         : null,
+                    $maxIngestPages,
+                    $fullCoverage,
                 );
                 $batch['resume_title'] = $resumeTitle;
                 $batches[] = $batch;
@@ -176,6 +195,7 @@ final class FetchSuitable
         ?callable $countConsider = null,
         ?callable $afterIngestScore = null,
         int $maxIngestPerResume = self::DEFAULT_MAX_INGEST,
+        int $maxIngestPages = self::DEFAULT_MAX_INGEST_PAGES,
     ): array {
         $resumeId = trim($resumeId);
         if ($resumeId === '') {
@@ -192,13 +212,19 @@ final class FetchSuitable
 
         $context = $this->browser->openChromium($storageStatePath);
         try {
+            $page = $context->newPage();
+            $this->pages->requireLoggedIn($page);
+
             return $this->fetchOnPage(
-                $context->newPage(),
+                $page,
                 $resumeId,
                 max(1, $targetConsider),
                 $countConsider,
                 $afterIngestScore,
                 max(1, $maxIngestPerResume),
+                null,
+                max(1, $maxIngestPages),
+                false,
             );
         } finally {
             $context->close();
@@ -237,6 +263,8 @@ final class FetchSuitable
         ?callable $afterIngestScore,
         int $maxIngest,
         ?callable $onResumeProgress = null,
+        int $maxIngestPages = self::DEFAULT_MAX_INGEST_PAGES,
+        bool $fullCoverage = false,
     ): array {
         $scoreInline = $afterIngestScore !== null;
         $consider = $countConsider !== null ? max(0, (int) $countConsider($resumeId)) : 0;
@@ -248,13 +276,13 @@ final class FetchSuitable
             throw new CoreException('Core SearchRun id missing after start');
         }
 
-        // Уже есть в Core — не качаем снова. SERP-only / terminal_error — можно докачать.
+        // Уже есть в Core — не качаем detail снова. SERP-only / terminal_error — можно докачать.
         // bot-wall в очереди rehydrate — тоже не в exclude.
         /** @var array<string, true> $rehydrateIds */
         $rehydrateIds = $this->rehydrate?->externalIdSet() ?? [];
         /** @var array<string, true> $exclude */
         $exclude = [];
-        foreach (array_keys($this->hydratedKnown) as $ext) {
+        foreach ($this->hydratedKnown as $ext => $_true) {
             $ext = trim((string) $ext);
             if ($ext === '' || isset($rehydrateIds[$ext])) {
                 continue;
@@ -274,9 +302,13 @@ final class FetchSuitable
         $unchanged = 0;
         $seen = 0;
         $status = 'failed';
-        // Ingest: до 12 стр. После стопа по возрасту/cap — только ID (без detail), чтобы посчитать N/M.
-        $maxIngestPages = 12;
-        $maxCoveragePages = 40;
+        // Один раз за run: снять bot-wall (клик/auto/TG), иначе весь SERP = failed.
+        $botWallUnlockTried = false;
+        // Ingest: до N стр. Full: дальше ids-only до hh_total. Shallow: только хвост страниц.
+        $maxIngestPages = max(1, $maxIngestPages);
+        $maxCoveragePages = $fullCoverage
+            ? self::FULL_COVERAGE_MAX_PAGES
+            : $maxIngestPages;
         $ingestCap = $scoreInline ? $maxIngest : $targetConsider;
         $hhTotal = null;
         $inDb = 0;
@@ -286,6 +318,10 @@ final class FetchSuitable
             for ($serpPage = 0; $serpPage < $maxCoveragePages; $serpPage++) {
                 if (!$idsOnly && ($ingested >= $ingestCap || $serpPage >= $maxIngestPages)) {
                     $idsOnly = true;
+                }
+                // Shallow: не тащим весь suitable ради N/M — только свежие страницы.
+                if ($idsOnly && !$fullCoverage) {
+                    break;
                 }
                 if (
                     $idsOnly
@@ -298,10 +334,30 @@ final class FetchSuitable
                 $pageResult = $this->pages->readSuitableSerpPage($page, $resumeId, $serpPage);
                 $pageCards = $pageResult['items'];
                 if ($serpPage === 0 && $pageResult['total'] !== null) {
-                    $hhTotal = $pageResult['total'];
+                    // Suitable на резюме — тысячи, не ~800k «всего HH» от кривого парсера.
+                    $parsedTotal = $pageResult['total'];
+                    $hhTotal = $parsedTotal > 50_000 ? null : $parsedTotal;
                 }
                 if ($pageCards === []) {
                     break;
+                }
+                // Без достоверного total не гоняем ids-only до 40 стр (мусорный coverage + чужой SERP).
+                if ($idsOnly && $hhTotal === null) {
+                    break;
+                }
+
+                if (!$idsOnly) {
+                    $this->rememberKnownInCoreBatch(array_map(
+                        static fn (VacancyCard $c): string => trim($c->externalId),
+                        $pageCards,
+                    ));
+                    foreach ($pageCards as $card) {
+                        $id = trim($card->externalId);
+                        if ($id === '' || isset($rehydrateIds[$id]) || !isset($this->hydratedKnown[$id])) {
+                            continue;
+                        }
+                        $exclude[$id] = true;
+                    }
                 }
 
                 $consecutiveOld = 0;
@@ -326,14 +382,59 @@ final class FetchSuitable
                         continue;
                     }
                     if (isset($exclude[$id])) {
+                        // Уже в Core (любое резюме) — detail не качаем, но peer/owner/run item нужны.
+                        $this->registerKnownSerpHit($runId, $resumeId, $card);
                         $skippedKnown++;
+                        if ($onResumeProgress !== null && ($skippedKnown % 25) === 0) {
+                            $onResumeProgress([
+                                'phase' => 'progress',
+                                'resume_id' => $resumeId,
+                                'consider' => $consider,
+                                'target_consider' => $targetConsider,
+                                'ingested' => $ingested,
+                                'skipped_known' => $skippedKnown,
+                                'serp_cards' => $serpCards,
+                            ]);
+                        }
                         continue;
                     }
                     $exclude[$id] = true;
                     $seen++;
 
                     try {
-                        $detail = $this->pages->readVacancyDetail($page, $card);
+                        $detail = null;
+                        for ($wallAttempt = 0; $wallAttempt < 2; $wallAttempt++) {
+                            try {
+                                $detail = $this->pages->readVacancyDetail($page, $card);
+                                break;
+                            } catch (\Throwable $wallEx) {
+                                if (!str_contains($wallEx->getMessage(), 'captcha_or_action_required')) {
+                                    throw $wallEx;
+                                }
+                                $this->rehydrate?->rememberMany([$card->externalId]);
+                                if ($botWallUnlockTried || $wallAttempt === 1) {
+                                    throw $wallEx;
+                                }
+                                $botWallUnlockTried = true;
+                                if ($onResumeProgress !== null) {
+                                    $onResumeProgress([
+                                        'phase' => 'progress',
+                                        'resume_id' => $resumeId,
+                                        'consider' => $consider,
+                                        'target_consider' => $targetConsider,
+                                        'ingested' => $ingested,
+                                        'message' => 'Bot-wall — снимаю капчу…',
+                                    ]);
+                                }
+                                if (!$this->pages->clearBotWallIfPresent($page, 'vacancies ' . $id)) {
+                                    throw $wallEx;
+                                }
+                                usleep(1_200_000);
+                            }
+                        }
+                        if ($detail === null) {
+                            throw new \RuntimeException('captcha_or_action_required');
+                        }
                         if (
                             $detail->publishedAt !== null
                             && !VacancyPublishedAt::isFresh($detail->publishedAt, $this->maxAgeDays)
@@ -386,6 +487,9 @@ final class FetchSuitable
                         $row = $this->itemRow($detail, $outcome, $coreId, null);
                         $ingested++;
                         $this->hydratedKnown[$id] = true;
+                        if ($coreId !== null && $coreId !== '') {
+                            $this->hydratedKnownCoreIds[$id] = $coreId;
+                        }
                         if ($this->ownedByResume($resumeId, $id)) {
                             $inDb++;
                         }
@@ -573,6 +677,7 @@ final class FetchSuitable
     {
         $this->peerIndex = [];
         $this->hydratedKnown = [];
+        $this->hydratedKnownCoreIds = [];
         if ($this->assignOwner === null) {
             return;
         }
@@ -590,8 +695,10 @@ final class FetchSuitable
                 }
             }
             $this->peerIndex[$ext] = $peers;
-            if (trim((string) ($meta['core_id'] ?? '')) !== '') {
+            $coreId = trim((string) ($meta['core_id'] ?? ''));
+            if ($coreId !== '') {
                 $this->hydratedKnown[$ext] = true;
+                $this->hydratedKnownCoreIds[$ext] = $coreId;
             }
         }
     }
@@ -610,9 +717,104 @@ final class FetchSuitable
         return trim((string) ($row['resume_id'] ?? '')) === $resumeId;
     }
 
+    /**
+     * Batch lookup Core по HH id со страницы SERP — уже есть → не качать detail.
+     *
+     * @param list<string> $externalIds
+     */
+    private function rememberKnownInCoreBatch(array $externalIds): void
+    {
+        $need = [];
+        foreach ($externalIds as $externalId) {
+            $externalId = trim((string) $externalId);
+            if ($externalId === '' || isset($this->hydratedKnown[$externalId])) {
+                continue;
+            }
+            $need[] = $externalId;
+        }
+        if ($need === []) {
+            return;
+        }
+        try {
+            $map = $this->core->lookupVacancyIdsByExternalIds($need);
+        } catch (CoreException) {
+            return;
+        }
+        foreach ($need as $externalId) {
+            $coreId = trim((string) ($map[$externalId] ?? ''));
+            if ($coreId === '') {
+                continue;
+            }
+            $this->hydratedKnown[$externalId] = true;
+            $this->hydratedKnownCoreIds[$externalId] = $coreId;
+        }
+    }
+
+    /**
+     * Вакансия уже в Core: без Playwright detail — только discovery + owner/rules.
+     */
+    private function registerKnownSerpHit(string $runId, string $resumeId, VacancyCard $card): void
+    {
+        $ext = trim($card->externalId);
+        if ($ext === '') {
+            return;
+        }
+        $coreId = trim((string) ($this->hydratedKnownCoreIds[$ext] ?? ''));
+        if ($runId !== '') {
+            try {
+                $this->core->addSearchRunItem(
+                    $runId,
+                    $ext,
+                    'unchanged',
+                    $coreId !== '' ? $coreId : null,
+                    $coreId !== '' ? 'hydrated' : null,
+                    [
+                        'title' => $card->title,
+                        'company_name' => $card->companyName,
+                        'company_external_id' => $card->companyExternalId,
+                        'url' => $card->url,
+                    ],
+                );
+            } catch (CoreException) {
+                // discovery уже мог быть — не роняем run
+            }
+        }
+        $this->notePeerAndAssignCard($resumeId, $card, $coreId);
+    }
+
     private function notePeerAndAssign(string $resumeId, VacancyDetail $detail): void
     {
-        $ext = trim($detail->externalId);
+        $this->notePeerAndAssignMeta(
+            $resumeId,
+            trim($detail->externalId),
+            [
+                'title' => $detail->title,
+                'company_name' => $detail->companyName,
+                'url' => $detail->url,
+                'description' => $detail->description,
+            ],
+        );
+    }
+
+    private function notePeerAndAssignCard(string $resumeId, VacancyCard $card, string $coreId = ''): void
+    {
+        $meta = [
+            'title' => $card->title,
+            'company_name' => $card->companyName,
+            'url' => $card->url,
+            'description' => null,
+        ];
+        if ($coreId !== '') {
+            $meta['core_id'] = $coreId;
+        }
+        $this->notePeerAndAssignMeta($resumeId, trim($card->externalId), $meta);
+    }
+
+    /**
+     * @param array{title?: string, company_name?: string, url?: string, description?: string|null, core_id?: string} $vacancy
+     */
+    private function notePeerAndAssignMeta(string $resumeId, string $ext, array $vacancy): void
+    {
         if ($ext === '') {
             return;
         }
@@ -629,12 +831,7 @@ final class FetchSuitable
         $this->assignOwner->assign(
             $ext,
             $this->peerIndex[$ext],
-            [
-                'title' => $detail->title,
-                'company_name' => $detail->companyName,
-                'url' => $detail->url,
-                'description' => $detail->description,
-            ],
+            $vacancy,
             $this->resumeTitles,
         );
     }

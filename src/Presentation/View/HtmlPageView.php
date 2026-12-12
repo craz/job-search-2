@@ -33,7 +33,7 @@ final class HtmlPageView implements View
         header('Content-Type: text/html; charset=utf-8');
         $job = in_array(
             $job,
-            ['load', 'refresh', 'set_city', 'vacancies', 'apply', 'apply_consider', 'apply_errors', 'rehydrate_bot_wall', 'chats', 'leave_rejections', 'leave_old', 'resume_views'],
+            ['load', 'refresh', 'set_city', 'vacancies', 'apply', 'apply_consider', 'apply_errors', 'rehydrate_bot_wall', 'chats', 'leave_rejections', 'leave_old', 'resume_views', 'resume_pdf', 'sidegigs_search', 'sidegigs_score'],
             true,
         ) ? $job : 'load';
         $title = match ($job) {
@@ -48,6 +48,9 @@ final class HtmlPageView implements View
             'leave_rejections' => 'Покидаю чаты с отказами…',
             'leave_old' => 'Покидаю чаты старше месяца…',
             'resume_views' => 'Скачиваем просмотры резюме…',
+            'resume_pdf' => 'Скачиваем PDF резюме с hh.ru…',
+            'sidegigs_search' => 'Ищем подработки на HH…',
+            'sidegigs_score' => 'Оцениваем подработки…',
             default => 'Загружаем город и резюме',
         };
 
@@ -92,7 +95,7 @@ final class HtmlPageView implements View
       var home = document.getElementById("busy-home");
       var t0 = Date.now();
       var job = document.body.getAttribute("data-busy-job") || "load";
-      var longJob = /^(vacancies|resume_views|apply|apply_consider|apply_errors|rehydrate_bot_wall|leave_rejections|leave_old)$/.test(job);
+      var longJob = /^(vacancies|resume_views|apply|apply_consider|apply_errors|rehydrate_bot_wall|leave_rejections|leave_old|sidegigs_search|sidegigs_score)$/.test(job);
       var maxMs = longJob ? 1200000 : 180000;
       var gone = false;
       var errorRedirectArmed = false;
@@ -112,6 +115,8 @@ final class HtmlPageView implements View
           q.set("page", "rehydrate");
         } else if (job === "chats" || job === "leave_rejections" || job === "leave_old") {
           q.set("page", "chats");
+        } else if (job === "sidegigs_search" || job === "sidegigs_score") {
+          q.set("page", "sidegigs");
         } else if (job === "apply" || job === "apply_consider" || job === "resume_views") {
           if ((cur.get("return") || "") === "errors") {
             q.set("page", "errors");
@@ -198,8 +203,10 @@ final class HtmlPageView implements View
   ' . $this->footer($sessionExists, $hasBrowserData) . '
   ' . $this->cityModal($cityLabel) . '
   ' . $this->resumeTextModal() . '
+  ' . $this->resumePdfModal() . '
   ' . $this->vacanciesModal() . '
   ' . $this->resumeTextsJson($data) . '
+  ' . $this->resumePdfVersionsJson($data) . '
   ' . $this->vite->tags('ui') . '
 </body>
 </html>
@@ -224,6 +231,7 @@ final class HtmlPageView implements View
       <a class="top-nav-link" href="http://127.0.0.1:3000/d/job-search-2/poisk-raboty?orgId=1&amp;refresh=30s" target="_blank" rel="noopener">Статистика</a>
       <a class="top-nav-link" href="/?page=applications">Отклики</a>
       <a class="top-nav-link" href="' . $this->e($vacanciesHref) . '">Вакансии</a>
+      <a class="top-nav-link" href="/?page=sidegigs">Подработки</a>
       <a class="top-nav-link" href="/?page=companies">Компании</a>
       <a class="top-nav-link" href="/?page=exclusions">Исключения</a>
       <a class="top-nav-link" href="/?page=rejections">Отказы</a>
@@ -451,6 +459,8 @@ final class HtmlPageView implements View
             }
         }
         $scoringWatchSet = array_fill_keys($scoringWatchIds, true);
+        /** @var array<string, int> $pdfCounts */
+        $pdfCounts = is_array($data['resume_pdf_counts'] ?? null) ? $data['resume_pdf_counts'] : [];
 
         $rows = '';
         $sumSkip = 0;
@@ -476,10 +486,18 @@ final class HtmlPageView implements View
             }
 
             $sheet = $this->sheetIcon();
+            $pdfIcon = $this->pdfDownloadIcon();
+            $pdfN = $id !== '' ? (int) ($pdfCounts[$id] ?? 0) : 0;
             $sheetHtml = $id !== ''
                 ? '<button type="button" class="resume-sheet js-resume-text" data-resume-id="'
                     . $this->e($id) . '" title="Текст резюме" aria-label="Показать текст резюме">'
                     . $sheet . '</button>'
+                    . '<button type="button" class="resume-sheet resume-pdf-btn js-resume-pdf" data-resume-id="'
+                    . $this->e($id) . '" data-resume-title="' . $this->e($titleText) . '"'
+                    . ' title="PDF с hh.ru — журнал версий" aria-label="PDF резюме с hh.ru">'
+                    . $pdfIcon
+                    . ($pdfN > 0 ? '<span class="resume-pdf-badge">' . $this->e((string) $pdfN) . '</span>' : '')
+                    . '</button>'
                 : '<span class="resume-sheet is-muted" aria-hidden="true">' . $sheet . '</span>';
 
             $downloadedCount = 0;
@@ -509,13 +527,14 @@ final class HtmlPageView implements View
             $justQueued = $id !== '' && isset($scoringWatchSet[$id]);
             $scoreLabel = $scoreActive
                 ? ($justQueued
-                    ? 'Только что в очереди DevAI — оценивает: ' . $scoredDone . '/' . $scoreTotal
-                        . ', ждём ' . $unscoredCount . '…'
-                    : 'DevAI оценивает: ' . $scoredDone . '/' . $scoreTotal . ', ждём ' . $unscoredCount . '…')
+                    ? 'DevAI в очереди: ' . $scoredDone . '/' . $scoreTotal
+                        . ' (ждём ' . $unscoredCount . ')'
+                    : 'DevAI: ' . $scoredDone . '/' . $scoreTotal
+                        . ' (ждём ' . $unscoredCount . ')')
                 : ($scoreTotal > 0
-                    ? 'По этому резюме пачка оценена: ' . $scoredDone . '/' . $scoreTotal
-                        . ' (skip ' . $skipCount . ', смотрим ' . $considerCount . ').'
-                    : 'Нет пачки для оценки.');
+                    ? 'Оценено: ' . $scoredDone . '/' . $scoreTotal
+                        . ' · skip ' . $skipCount . ' · смотрим ' . $considerCount
+                    : 'Нет пачки для оценки');
             $watchOnLoad = $scoreActive || $justQueued;
             $scoringBar = $downloadedCount > 0 && $id !== ''
                 ? '<div class="scoring-progress js-resume-scoring'
@@ -530,20 +549,6 @@ final class HtmlPageView implements View
                     . '</div>'
                     . '</div>'
                 : '';
-            $progressHtml = '<div class="resume-progress">'
-                . '<div class="resume-progress-goal' . ($goalDone ? ' is-done' : '') . '">'
-                . 'Сегодня <strong>' . $this->e((string) $appliedToday) . '/' . $this->e((string) $goal) . '</strong>'
-                . '</div>'
-                . '<div class="resume-progress-bar" aria-hidden="true"><span style="width:' . $pct . '%"></span></div>'
-                . '<div class="resume-progress-batch">'
-                . ($downloadedCount > 0
-                    ? 'Пачка: <span class="is-skip">' . $this->e((string) $skipCount) . ' skip</span>'
-                        . ' · <span class="is-consider">' . $this->e((string) $considerCount) . ' смотрим</span>'
-                        . ' · <span class="is-wait">' . $this->e((string) $unscoredCount) . ' без оценки</span>'
-                    : 'Пачки ещё нет — нажми «Качать suitable»')
-                . '</div>'
-                . $scoringBar
-                . '</div>';
 
             $fetchOne = $id !== ''
                 ? '<a class="btn btn-sm btn-secondary" href="/?busy=vacancies&amp;resume='
@@ -569,15 +574,34 @@ final class HtmlPageView implements View
                 $actions = '<span class="muted">—</span>';
             }
 
-            $rows .= '<tr>
-  <td>' . $titleHtml . $progressHtml . '</td>
-  <td class="vac-meta"><div class="vac-meta-inner">' . $countHtml . $sheetHtml . '</div></td>
-  <td class="actions"><div class="action-stack">' . $actions . '</div></td>
-</tr>';
+            $batchLine = $downloadedCount > 0
+                ? '<span class="is-skip">' . $this->e((string) $skipCount) . ' skip</span>'
+                    . ' · <span class="is-consider">' . $this->e((string) $considerCount) . ' смотрим</span>'
+                    . ' · <span class="is-wait">' . $this->e((string) $unscoredCount) . ' без оценки</span>'
+                : 'Пачки ещё нет';
+
+            $rows .= '<article class="resume-card">'
+                . '<div class="resume-card-top">'
+                . '<div class="resume-card-title">' . $titleHtml . '</div>'
+                . '<div class="vac-meta-inner">' . $countHtml . $sheetHtml . '</div>'
+                . '</div>'
+                . '<div class="resume-card-stats">'
+                . '<div class="resume-card-stats-line">'
+                . '<span class="resume-progress-goal' . ($goalDone ? ' is-done' : '') . '">'
+                . 'Сегодня <strong>' . $this->e((string) $appliedToday) . '/' . $this->e((string) $goal) . '</strong>'
+                . '</span>'
+                . '<span class="resume-progress-batch">' . $batchLine . '</span>'
+                . '</div>'
+                . '<div class="resume-progress-bar" aria-hidden="true" title="Отклики сегодня">'
+                . '<span style="width:' . $pct . '%"></span></div>'
+                . '</div>'
+                . $scoringBar
+                . '<div class="resume-card-actions">' . $actions . '</div>'
+                . '</article>';
         }
 
         if ($rows === '') {
-            $rows = '<tr><td colspan="3" class="muted">Резюме не найдены.</td></tr>';
+            $rows = '<p class="muted">Резюме не найдены.</p>';
         }
 
         $count = (int) ($resumes['count'] ?? count($items));
@@ -610,20 +634,18 @@ final class HtmlPageView implements View
             . '<p class="panel-goal">Цель: <strong>' . $this->e((string) $goal)
             . '</strong> откликов на каждое резюме в день (не skip).'
             . ($dayLabel !== '' ? ' День: ' . $this->e($dayLabel) . ' (МСК).' : '')
-            . '</p>'
-            . '<p class="progress-summary-line">'
-            . 'Сегодня откликов: <strong>' . $this->e((string) $totalToday) . '</strong>'
-            . ' из нормы <strong>' . $this->e((string) $normAll) . '</strong>'
+            . ' Сегодня: <strong>' . $this->e((string) $totalToday) . '</strong>'
+            . '/' . $this->e((string) $normAll)
             . ' (' . $this->e((string) $resumeCount) . '×' . $this->e((string) $goal) . ').'
             . '</p>'
             . '<p class="progress-summary-line">'
-            . 'Последние пачки: '
+            . 'Пачки: '
             . '<span class="is-skip">' . $this->e((string) $sumSkip) . ' не подходят</span> · '
             . '<span class="is-consider">' . $this->e((string) $sumConsider) . ' рассматриваем</span> · '
             . '<span class="is-wait">' . $this->e((string) $sumUnscored) . ' без оценки</span>.'
             . ($sumUnscored > 0
-                ? ' Догон: «Оценить оставшиеся» выше или «Оценить N» у резюме.'
-                : ' Догон не нужен — «Оценить оставшиеся» сверху неактивна. Зелёные на вакансиях — «Откликнуться».')
+                ? ' Догон — кнопка выше или «Оценить N» у резюме.'
+                : ' Догон не нужен. Зелёные на вакансиях — «Откликнуться».')
             . '</p>'
             . '</div>';
 
@@ -634,15 +656,8 @@ final class HtmlPageView implements View
   </div>
   ' . $vacScheduleHtml . '
   ' . $summary . '
-  <div class="table-scroll">
-    <table class="resume-table">
-      <thead>
-        <tr><th>Название / прогресс</th><th class="vac-meta">Вакансий</th><th class="actions">Действия</th></tr>
-      </thead>
-      <tbody>
-        ' . $rows . '
-      </tbody>
-    </table>
+  <div class="resume-list">
+    ' . $rows . '
   </div>
 </section>';
     }
@@ -660,7 +675,18 @@ final class HtmlPageView implements View
             . '</svg>';
     }
 
-    /** Модалка с текстом резюме (показ по наведению на лист). */
+    /** Иконка «скачать» как на hh.ru (PDF). */
+    private function pdfDownloadIcon(): string
+    {
+        return '<svg class="sheet-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" '
+            . 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            . '<path d="M12 3v12"/>'
+            . '<path d="m7 10 5 5 5-5"/>'
+            . '<path d="M5 19h14"/>'
+            . '</svg>';
+    }
+
+    /** Модалка с текстом резюме (показ по клику на лист). */
     private function resumeTextModal(): string
     {
         return '<div class="modal resume-text-modal" id="resume-text-modal" hidden>
@@ -674,6 +700,38 @@ final class HtmlPageView implements View
     <p class="resume-text-empty muted" id="resume-text-empty" hidden>Текст ещё не скачан. Нажмите «Обновить данные».</p>
   </div>
 </div>';
+    }
+
+    /** Журнал PDF-версий + кнопка скачать с hh.ru. */
+    private function resumePdfModal(): string
+    {
+        return '<div class="modal resume-pdf-modal" id="resume-pdf-modal" hidden>
+  <div class="modal-backdrop js-close-resume-pdf"></div>
+  <div class="modal-card resume-pdf-card" role="dialog" aria-modal="true" aria-labelledby="resume-pdf-title">
+    <div class="modal-head">
+      <h2 id="resume-pdf-title">PDF резюме</h2>
+      <button type="button" class="modal-close js-close-resume-pdf" aria-label="Закрыть">×</button>
+    </div>
+    <p class="muted resume-pdf-hint">Как на hh.ru: «Скачать резюме → Adobe Reader • pdf». Каждый новый файл с другим хешем — новая версия в журнале (Core Postgres).</p>
+    <div class="resume-pdf-actions">
+      <a class="btn btn-primary" id="resume-pdf-fetch" href="#">Скачать PDF с hh.ru</a>
+    </div>
+    <ul class="resume-pdf-list" id="resume-pdf-list"></ul>
+    <p class="muted resume-pdf-empty" id="resume-pdf-empty" hidden>Версий ещё нет — нажмите «Скачать PDF с hh.ru».</p>
+  </div>
+</div>';
+    }
+
+    /** @param array<string, mixed> $data */
+    private function resumePdfVersionsJson(array $data): string
+    {
+        $payload = is_array($data['resume_pdf_versions'] ?? null) ? $data['resume_pdf_versions'] : [];
+        $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS);
+        if ($json === false) {
+            $json = '{}';
+        }
+
+        return '<script type="application/json" id="resume-pdf-versions-data">' . $json . '</script>';
     }
 
     private function vacanciesModal(): string

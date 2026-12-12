@@ -1,0 +1,22 @@
+[Unit]
+Description=job_search_2 Grafana live sync (FileCache → Core Postgres)
+Documentation=file:///data/Projects/job_search_2/docs/statistics.md
+PartOf=job-search-2.target
+After=network-online.target job-search.service
+Wants=job-search.service
+RequiresMountsFor=/data/Projects/job_search_2
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/data/Projects/job_search_2
+Environment=HOME=/home/craz
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 scripts/grafana/sync_live_jobs.py --loop --interval=2 --stats
+Restart=always
+RestartSec=10
+KillMode=control-group
+
+[Install]
+WantedBy=job-search-2.target

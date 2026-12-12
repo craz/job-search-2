@@ -5,7 +5,7 @@ namespace JobSearch\Application\Scoring;
 
 /**
  * Post-guard: не давать ложный FIT.commercial_primary на product-economy (CPO/HoP/PO).
- * Sales-primary и личный leadgen у «продуктового» title оставляем hard SKIP.
+ * Sales-primary, retail/риелтор и личный leadgen оставляем hard SKIP.
  */
 final class CommercialPrimaryGuard
 {
@@ -29,14 +29,36 @@ final class CommercialPrimaryGuard
         . 'коммерческ\w*\s+директор|'
         . 'руководитель\s+отдела\s+продаж|'
         . 'начальник\s+отдела\s+продаж|'
+        . 'менеджер\s+отдела\s+продаж|'
         . 'руководитель\s+продаж\b|'
         . '\bbdm\b|'
         . 'business\s+development|'
         . 'key\s+account|'
         . '\bkam\b|'
         . 'account\s+manager|'
-        . 'менеджер\s+по\s+продажам|'
-        . 'sales\s+manager'
+        . 'менеджер\s+по\s+продаж|'
+        . 'специалист\s+по\s+продаж|'
+        . 'sales\s+manager|'
+        . 'оператор\w*\s+продаж|sotuv\s+operator|'
+        . 'агент\s+по\s+недвижим|'
+        . 'менеджер\s+по\s+недвижим|'
+        . 'специалист\s+по\s+недвижим|'
+        . 'консультант\s+по\s+(?:подбору\s+)?недвижим|'
+        . 'риелтор|риэлтор'
+        . ')~iu';
+
+    /**
+     * Явно не product-economy: ритейл / риелтор / линейные продажи / field sales.
+     * Guard не должен ронять их SKIP→maybe как «ложный commercial».
+     */
+    private const CLEAR_NON_IT_KEEP_SKIP = '~(?:'
+        . 'недвижим|риелтор|риэлтор|'
+        . 'торгового\s+зала|работник\s+торгового|сотрудник\s+торгового|'
+        . 'продавец(?:-консультант)?|кассир|мастер-консультант|'
+        . 'запасных\s+частей|автозапчаст|'
+        . 'курьер|грузчик|кладовщик|'
+        . 'мобильн\w*\s+банкир|пеший\s+мобильн|'
+        . 'гипермаркет|супермаркет|лемана\s+про'
         . ')~iu';
 
     /** Личная коммерческая охота как основная обязанность (даже у CPO). */
@@ -49,7 +71,8 @@ final class CommercialPrimaryGuard
         . 'закрыт\w*\s+сдел|'
         . 'hunt(?:ing)?\s+new\s+clients|'
         . 'generate\s+leads|'
-        . 'личн\w*\s+привлечен\w*\s+(?:клиент|селлер|продавц)'
+        . 'личн\w*\s+привлечен\w*\s+(?:клиент|селлер|продавц)|'
+        . 'показы?\s+недвижим|показ\w*\s+объект'
         . ')~iu';
 
     /**
@@ -76,17 +99,22 @@ final class CommercialPrimaryGuard
         $description = trim((string) ($vacancy['description'] ?? ''));
         $blob = $title . "\n" . $description;
 
-        if ($this->isSalesTitle($title) || $this->isSalesPrimaryDuty($blob)) {
-            // Настоящий sales / CPO-с-охотой — SKIP остаётся.
+        if (
+            $this->isClearNonItKeepSkip($blob)
+            || $this->isSalesTitle($title)
+            || $this->isSalesPrimaryDuty($blob)
+        ) {
+            // Ритейл/риелтор/настоящий sales / CPO-с-охотой — SKIP остаётся.
             return $parsed;
         }
 
-        if ($this->isProductTitle($title) || $this->isProductPrimaryWithoutSalesDuty($blob)) {
+        // Demote только при product-title (CPO/HoP/PO…).
+        // Product-blob без title слишком широкий («банковских продуктов» → ложный demote).
+        if ($this->isProductTitle($title) && !$this->isSalesPrimaryDuty($blob)) {
             return $this->demoteCommercialSkip($parsed, $factors);
         }
 
-        // Неоднозначно: нет явного sales-primary, но LLM повесил commercial → maybe.
-        return $this->demoteCommercialSkip($parsed, $factors);
+        return $parsed;
     }
 
     /**
@@ -99,11 +127,20 @@ final class CommercialPrimaryGuard
         $title = trim((string) ($vacancy['title'] ?? ''));
         $description = trim((string) ($vacancy['description'] ?? ''));
         $blob = $title . "\n" . $description;
-        if ($this->isSalesTitle($title) || $this->isSalesPrimaryDuty($blob)) {
+        if (
+            $this->isClearNonItKeepSkip($blob)
+            || $this->isSalesTitle($title)
+            || $this->isSalesPrimaryDuty($blob)
+        ) {
             return false;
         }
 
-        return true;
+        return $this->isProductTitle($title);
+    }
+
+    private function isClearNonItKeepSkip(string $blob): bool
+    {
+        return preg_match(self::CLEAR_NON_IT_KEEP_SKIP, $blob) === 1;
     }
 
     /**
@@ -133,20 +170,6 @@ final class CommercialPrimaryGuard
     private function isSalesPrimaryDuty(string $blob): bool
     {
         return preg_match(self::SALES_PRIMARY_DUTY, $blob) === 1;
-    }
-
-    /** Продуктовая суть без sales-primary duty (по тексту). */
-    private function isProductPrimaryWithoutSalesDuty(string $blob): bool
-    {
-        if ($this->isSalesPrimaryDuty($blob)) {
-            return false;
-        }
-
-        return preg_match(
-            '~(?:продукт|платформ|marketplace|маркетплейс|gmv|unit.?econom|юнит.?эконом|'
-            . 'монетизац|roadmap|backlog|customer\s+journey)~iu',
-            $blob,
-        ) === 1;
     }
 
     /**

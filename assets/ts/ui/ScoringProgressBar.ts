@@ -93,7 +93,11 @@ export class ScoringProgressBar {
     try {
       const response = await fetch(
         `/?job=score_progress&format=json&resume=${encodeURIComponent(resumeId)}`,
+        { cache: 'no-store', signal: AbortSignal.timeout(8_000) },
       );
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
       const data = (await response.json()) as ScoreProgressResponse;
       this.render(root, data);
       if (data.ok && data.active === false) {
@@ -101,6 +105,7 @@ export class ScoringProgressBar {
       }
     } catch {
       this.setText(root, 'Не удалось узнать прогресс DevAI…');
+      this.stop(resumeId);
     }
   }
 

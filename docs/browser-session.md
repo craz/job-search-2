@@ -31,7 +31,7 @@
 |--|--|
 | `ok` | карточки прочитаны |
 | `login_required` | нет сессии / форма логина |
-| `captcha_or_action_required` | капча / антибот — **стоп**, пройти вручную, не солвер |
+| `captcha_or_action_required` | капча / антибот на SERP/detail; текстовая на login/apply — 2captcha→TG |
 | другое | UI не распознан |
 
 ## CLI exit (типично)

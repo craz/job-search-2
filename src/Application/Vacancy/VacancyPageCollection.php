@@ -151,7 +151,27 @@ final class VacancyPageCollection
             if (trim((string) ($own['resume_id'] ?? '')) !== $resumeId) {
                 continue;
             }
+            // Owner по title-rules с чужого SERP (peers без этого резюме) — не в «Смотрим».
+            // Иначе PHP-suitable «менеджер продукта» → owner PM → оффер go по PM.
+            $factualPeers = [];
+            foreach (is_array($own['suitable_peers'] ?? null) ? $own['suitable_peers'] : [] as $p) {
+                $p = trim((string) $p);
+                if ($p !== '') {
+                    $factualPeers[] = $p;
+                }
+            }
             $peerMeta = $peerRich[$ext] ?? $peerRich[(string) (int) $ext] ?? null;
+            if ($factualPeers === [] && is_array($peerMeta)) {
+                foreach (is_array($peerMeta['peers'] ?? null) ? $peerMeta['peers'] : [] as $p) {
+                    $p = trim((string) $p);
+                    if ($p !== '') {
+                        $factualPeers[] = $p;
+                    }
+                }
+            }
+            if ($factualPeers !== [] && !in_array($resumeId, $factualPeers, true)) {
+                continue;
+            }
             $coreId = '';
             $peerDiscovered = '';
             $serpTitle = '';
@@ -284,9 +304,26 @@ final class VacancyPageCollection
             $reason = trim((string) ($stored['reason'] ?? ''));
             $source = trim((string) ($stored['source'] ?? ''));
         } elseif (is_array($peerMeta)) {
-            $ownerId = trim((string) ($peerMeta['earliest_resume_id'] ?? ''));
-            $reason = 'Первое появление в suitable.';
-            $source = 'first';
+            // Нет записи в store — не залипать на earliest peer (PHP), если title → PM/TPM.
+            $earliest = trim((string) ($peerMeta['earliest_resume_id'] ?? ''));
+            $title = trim((string) ($peerMeta['title'] ?? ''));
+            $ruled = $title !== '' && $titlesByResume !== []
+                ? (new VacancyOwnerTitleRules())->pick(
+                    ['title' => $title],
+                    array_keys($titlesByResume),
+                    $titlesByResume,
+                )
+                : null;
+            if ($ruled !== null) {
+                $ownerId = $ruled['resume_id'];
+                $ownerTitle = $ruled['resume_title'];
+                $reason = $ruled['reason'];
+                $source = 'rules';
+            } else {
+                $ownerId = $earliest;
+                $reason = 'Первое появление в suitable.';
+                $source = 'first';
+            }
         }
 
         if ($ownerTitle === '' && $ownerId !== '') {

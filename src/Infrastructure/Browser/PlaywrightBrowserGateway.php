@@ -54,4 +54,17 @@ final class PlaywrightBrowserGateway implements BrowserGateway
 
         return $context;
     }
+
+    public function close(): void
+    {
+        if ($this->client === null) {
+            return;
+        }
+        try {
+            $this->client->close();
+        } catch (\Throwable) {
+            // уже закрыт / RPC оборван — ок
+        }
+        $this->client = null;
+    }
 }

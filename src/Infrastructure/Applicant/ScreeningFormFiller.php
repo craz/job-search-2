@@ -3,17 +3,20 @@ declare(strict_types=1);
 
 namespace JobSearch\Infrastructure\Applicant;
 
+use JobSearch\Application\Screening\GenerateScreeningAnswers;
 use JobSearch\Application\Screening\ScreeningAnswerStore;
 use JobSearch\Domain\Applicant\ScreeningAnswerMemory;
 use JobSearch\Domain\Applicant\ScreeningFillResult;
 use JobSearch\Domain\Applicant\ScreeningTask;
+use JobSearch\Domain\DevAi\DevAi;
 use JobSearch\Infrastructure\Cache\Cache;
 use JobSearch\Infrastructure\Config\Config;
+use JobSearch\Infrastructure\DevAi\CurlDevAiClient;
 use JobSearch\Infrastructure\Telegram\TelegramDmClient;
 use Playwright\Page\PageInterface;
 
 /**
- * Оркестратор анкеты: learned → common rules → TG → fill.
+ * Оркестратор анкеты: learned → common rules → DevAI draft → TG confirm → fill.
  */
 final class ScreeningFormFiller
 {
@@ -22,6 +25,7 @@ final class ScreeningFormFiller
         private readonly CommonScreeningRules $rules,
         private readonly ?ScreeningAnswerMemory $memory = null,
         private readonly ?TelegramScreeningSolver $telegram = null,
+        private readonly ?GenerateScreeningAnswers $generator = null,
     ) {}
 
     public static function fromConfig(
@@ -29,6 +33,7 @@ final class ScreeningFormFiller
         string $projectRoot,
         Cache $cache,
         ?TelegramDmClient $dm = null,
+        ?DevAi $devAi = null,
     ): self {
         $form = new HhScreeningForm();
         $answersPath = rtrim($projectRoot, '/') . '/config/screening/common_answers.json';
@@ -37,7 +42,20 @@ final class ScreeningFormFiller
         $memory = new ScreeningAnswerStore($cache, ScreeningAnswerStore::DEFAULT_SEED, $localSeed);
         $tg = TelegramScreeningSolver::fromConfig($config, $form, $memory, $dm);
 
-        return new self($form, $rules, $memory, $tg);
+        $generator = null;
+        $devAiFlag = $config->get('HH_SCREENING_DEVAI');
+        $devAiOn = $devAiFlag === null || trim((string) $devAiFlag) === '' || self::envTruthy((string) $devAiFlag);
+        if ($devAiOn) {
+            $model = trim((string) ($config->get('DEVAI_MODEL', 'devai/auto') ?? 'devai/auto'));
+            $generator = GenerateScreeningAnswers::fromProjectRoot(
+                $projectRoot,
+                $devAi ?? CurlDevAiClient::fromConfig($config),
+                $memory,
+                $model !== '' ? $model : 'devai/auto',
+            );
+        }
+
+        return new self($form, $rules, $memory, $tg, $generator);
     }
 
     public function form(): HhScreeningForm
@@ -95,7 +113,7 @@ final class ScreeningFormFiller
             );
         }
 
-        $tg = $this->telegram->askAndFill($page, $unknown, $vacancyId, $title);
+        $tg = $this->resolveUnknownViaTelegram($page, $unknown, $vacancyId, $title);
         if (!empty($tg['skip'])) {
             return ScreeningFillResult::skipped();
         }
@@ -112,6 +130,32 @@ final class ScreeningFormFiller
         }
 
         return ScreeningFillResult::filled($filled + (int) ($tg['filled'] ?? 0));
+    }
+
+    /**
+     * DevAI-черновик → подтверждение в TG; при сбое DevAI — ручной askAndFill.
+     *
+     * @param list<ScreeningTask> $unknown
+     *
+     * @return array{ok: bool, skip?: bool, timeout?: bool, filled?: int, error?: string}
+     */
+    private function resolveUnknownViaTelegram(
+        PageInterface $page,
+        array $unknown,
+        string $vacancyId,
+        string $title,
+    ): array {
+        if ($this->generator !== null) {
+            $draft = $this->generator->generate($unknown, $vacancyId, $title);
+            if (($draft['ok'] ?? false) && ($draft['answers'] ?? []) !== []) {
+                /** @var array<int, string> $answers */
+                $answers = $draft['answers'];
+
+                return $this->telegram->askConfirmDraft($page, $unknown, $answers, $vacancyId, $title);
+            }
+        }
+
+        return $this->telegram->askAndFill($page, $unknown, $vacancyId, $title);
     }
 
     /** Применить learned/TG-ответ: клик по варианту + опциональное пояснение. */
@@ -162,5 +206,10 @@ final class ScreeningFormFiller
         }
 
         return true;
+    }
+
+    private static function envTruthy(string $raw): bool
+    {
+        return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
     }
 }

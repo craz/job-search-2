@@ -111,6 +111,7 @@ final class BotWallRehydratePageView implements View
       <a class="top-nav-link" href="http://127.0.0.1:3000/d/job-search-2/poisk-raboty?orgId=1&amp;refresh=30s" target="_blank" rel="noopener">Статистика</a>
       <a class="top-nav-link" href="/?page=applications">Отклики</a>
       <a class="top-nav-link" href="/?page=vacancies">Вакансии</a>
+      <a class="top-nav-link" href="/?page=sidegigs">Подработки</a>
       <a class="top-nav-link" href="/?page=companies">Компании</a>
       <a class="top-nav-link" href="/?page=exclusions">Исключения</a>
       <a class="top-nav-link" href="/?page=rejections">Отказы</a>

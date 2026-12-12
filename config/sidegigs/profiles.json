@@ -1,0 +1,64 @@
+{
+  "_comment": "Поисковые профили подработок. Править text/filters без смены кода. employment_form/work_format — HH vacancy_search_* enums.",
+  "schema_version": 1,
+  "defaults": {
+    "employment_form": ["PROJECT", "PART"],
+    "work_format": ["REMOTE"],
+    "order_by": "publication_time",
+    "items_on_page": 50,
+    "max_pages": 3,
+    "max_ingest": 25
+  },
+  "profiles": [
+    {
+      "id": "pm_delivery",
+      "title": "Управление проектами и Delivery",
+      "text": "(\"project manager\" OR \"руководитель проектов\" OR \"delivery manager\" OR TPM OR Scrum OR \"release manager\") NOT (sales OR \"менеджер по продажам\")"
+    },
+    {
+      "id": "ba_sa",
+      "title": "Бизнес-анализ и системный анализ",
+      "text": "(\"бизнес-аналитик\" OR \"системный аналитик\" OR \"business analyst\" OR \"systems analyst\" OR BA OR SA) NOT junior"
+    },
+    {
+      "id": "bpm_automation",
+      "title": "Автоматизация бизнес-процессов",
+      "text": "(\"автоматизация процессов\" OR BPM OR \"бизнес-процесс\" OR Camunda OR \"low-code\" OR \"no-code\" OR ELMA OR \"Process Mining\")"
+    },
+    {
+      "id": "integrations",
+      "title": "Интеграции информационных систем",
+      "text": "(интеграц* OR ESB OR \"API integration\" OR ETL OR \"обмен данными\" OR middleware) AND (1С OR CRM OR ERP OR Bitrix OR REST)"
+    },
+    {
+      "id": "php_web",
+      "title": "PHP и веб-разработка",
+      "text": "(PHP OR Laravel OR Symfony OR Yii) AND (разработчик OR developer OR backend) NOT (WordPress junior)"
+    },
+    {
+      "id": "python_automation",
+      "title": "Python и разработка инструментов автоматизации",
+      "text": "(Python OR FastAPI OR Django OR скрипт* OR парсер OR автоматизац*) AND (разработчик OR developer OR engineer)"
+    },
+    {
+      "id": "bitrix",
+      "title": "Битрикс24 и 1С-Битрикс",
+      "text": "(Битрикс24 OR \"1С-Битрикс\" OR Bitrix24 OR \"Bitrix\") AND (разработчик OR интегратор OR внедрение OR REST)"
+    },
+    {
+      "id": "ai_llm",
+      "title": "ИИ, LLM и оценка моделей",
+      "text": "(LLM OR GPT OR \"машинное обучение\" OR \"artificial intelligence\" OR RAG OR \"prompt engineer\" OR \"оценка моделей\" OR NLP)"
+    },
+    {
+      "id": "consulting",
+      "title": "Технический и управленческий консалтинг",
+      "text": "(консалтинг OR консультант OR advisor OR \"IT-консультант\" OR \"управленческий консалтинг\" OR \"технический эксперт\") NOT (sales OR рекрутер)"
+    },
+    {
+      "id": "other",
+      "title": "Прочие подработки",
+      "text": "(фриланс OR подработка OR \"проектная работа\" OR \"частичная занятость\" OR freelance) AND (IT OR digital OR web OR CRM OR 1С OR PHP OR Python OR PM OR аналитик)"
+    }
+  ]
+}

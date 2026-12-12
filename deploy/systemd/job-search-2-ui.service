@@ -1,0 +1,23 @@
+[Unit]
+Description=job_search_2 UI (http://127.0.0.1:8888/)
+Documentation=file:///data/Projects/job_search_2/docs/autostart.md
+PartOf=job-search-2.target
+After=network-online.target job-search.service
+Wants=job-search.service
+RequiresMountsFor=/data/Projects/job_search_2
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/data/Projects/job_search_2
+Environment=HOME=/home/craz
+Environment=PATH=/home/craz/.nvm/versions/node/v22.14.0/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/craz/.nvm/versions/node/v22.14.0/bin/npm run ui
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=job-search-2.target

@@ -656,10 +656,10 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   overflow-x: auto;
 }
 
+/* Таблицы откликов и пр. (главная резюме — .resume-list / .resume-card). */
 .resume-table {
   width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
 }
 
 .resume-table th,
@@ -676,34 +676,62 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   font-weight: 600;
 }
 
-.resume-table th.vac-meta,
-.resume-table td.vac-meta {
-  width: 6.75rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.resume-table th.actions,
-.resume-table td.actions {
-  width: 8rem;
-  padding-right: 0.35rem;
-  text-align: right;
-}
-
-.action-stack {
+.resume-list {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 0.28rem;
-  width: 7.25rem;
-  margin-left: auto;
+  gap: 0.55rem;
 }
 
-.action-stack > .btn,
-.action-stack > .btn-sm {
+.resume-card {
   display: flex;
-  width: 100%;
-  box-sizing: border-box;
-  justify-content: center;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.resume-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.resume-card-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.resume-card-title .resume-title {
+  display: inline;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.resume-card-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.resume-card-stats-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.85rem;
+}
+
+.resume-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.resume-card-actions > .btn,
+.resume-card-actions > .btn-sm {
   margin: 0;
 }
 
@@ -720,23 +748,23 @@ body.is-job-busy a[href*="busy=rehydrate"] {
 }
 
 .panel-goal {
-  margin: 0 0 0.35rem;
+  margin: 0;
   color: var(--muted);
   font-size: 0.8rem;
   line-height: 1.35;
 }
 
 .progress-summary {
-  margin: 0 0 0.85rem;
-  padding: 0.55rem 0.7rem;
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.65rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--surface) 80%, transparent);
 }
 
 .progress-summary-line {
-  margin: 0.2rem 0 0;
-  font-size: 0.8rem;
+  margin: 0.25rem 0 0;
+  font-size: 0.78rem;
   line-height: 1.4;
   color: var(--text);
 }
@@ -756,14 +784,10 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   color: var(--muted);
 }
 
-.resume-progress {
-  margin-top: 0.35rem;
-  max-width: 22rem;
-}
-
 .resume-progress-goal {
   font-size: 0.78rem;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .resume-progress-goal strong {
@@ -776,8 +800,8 @@ body.is-job-busy a[href*="busy=rehydrate"] {
 }
 
 .resume-progress-bar {
-  margin-top: 0.25rem;
-  height: 0.35rem;
+  height: 0.28rem;
+  max-width: 14rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--line) 80%, transparent);
   overflow: hidden;
@@ -791,19 +815,22 @@ body.is-job-busy a[href*="busy=rehydrate"] {
 }
 
 .resume-progress-batch {
-  margin-top: 0.25rem;
   font-size: 0.72rem;
   line-height: 1.35;
   color: var(--muted);
+  min-width: 0;
 }
 
 .scoring-progress {
-  margin: 0.45rem 0 0;
-  padding: 0.4rem 0.5rem;
+  display: grid;
+  grid-template-columns: 1fr minmax(4rem, 8rem);
+  align-items: center;
+  gap: 0.4rem 0.65rem;
+  margin: 0;
+  padding: 0.35rem 0.5rem;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  max-width: 22rem;
 }
 
 .scoring-progress.is-done {
@@ -812,14 +839,14 @@ body.is-job-busy a[href*="busy=rehydrate"] {
 }
 
 .scoring-progress-label {
-  margin: 0 0 0.4rem;
-  font-size: 0.82rem;
-  line-height: 1.35;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.3;
   color: var(--text);
 }
 
 .scoring-progress-track {
-  height: 0.45rem;
+  height: 0.35rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--line) 85%, transparent);
   overflow: hidden;
@@ -861,6 +888,16 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   align-self: flex-start;
 }
 
+@media (max-width: 720px) {
+  .scoring-progress {
+    grid-template-columns: 1fr;
+  }
+
+  .resume-card-top {
+    align-items: flex-start;
+  }
+}
+
 .score-toast {
   margin: 0 0 0.75rem;
   padding: 0.45rem 0.7rem;
@@ -892,18 +929,18 @@ body.is-job-busy a[href*="busy=rehydrate"] {
 .vacancies-resume-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem 0.7rem;
+  align-items: flex-start;
+  gap: 0.55rem 0.85rem;
   margin: 0 0 0.75rem;
 }
 
 .vacancies-resume-switch {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem 0.7rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
   margin: 0;
-  flex: 1 1 auto;
+  flex: 1 1 18rem;
   min-width: 0;
 }
 
@@ -912,15 +949,54 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   color: var(--muted);
 }
 
-.vacancies-resume-switch select {
-  min-width: min(100%, 22rem);
-  max-width: 100%;
-  padding: 0.4rem 0.55rem;
+.vacancies-resume-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.vacancies-resume-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.4rem;
+  padding: 0.42rem 0.65rem;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--panel, #1a1f2b) 92%, #000);
   color: inherit;
+  text-decoration: none;
   font: inherit;
+  line-height: 1.35;
+}
+
+.vacancies-resume-link:hover {
+  border-color: color-mix(in srgb, var(--accent, #7aa2ff) 55%, var(--line));
+  text-decoration: none;
+}
+
+.vacancies-resume-link.is-active {
+  border-color: color-mix(in srgb, var(--accent, #7aa2ff) 70%, var(--line));
+  background: color-mix(in srgb, var(--accent, #7aa2ff) 14%, var(--panel, #1a1f2b));
+  font-weight: 600;
+}
+
+.vacancies-resume-link-title {
+  min-width: 0;
+}
+
+.vacancies-resume-consider {
+  flex: 0 0 auto;
+  color: #ffb020;
+  font-size: 0.95em;
+  line-height: 1;
+}
+
+.vacancies-resume-err-n {
+  flex: 0 0 auto;
+  color: var(--err);
+  font-size: 0.82em;
 }
 
 .vacancies-resume-errors {
@@ -1734,7 +1810,7 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
   word-break: normal;
   font: 0.95rem/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -1744,6 +1820,27 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   padding: 0.95rem 1.05rem;
   max-height: min(52vh, 480px);
   overflow: auto;
+}
+
+.vacancy-description p {
+  margin: 0 0 0.55rem;
+}
+
+.vacancy-description .vacancy-desc-h {
+  margin: 0.85rem 0 0.35rem;
+}
+
+.vacancy-description .vacancy-desc-h:first-child {
+  margin-top: 0;
+}
+
+.vacancy-description .vacancy-desc-list {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.vacancy-description .vacancy-desc-list li {
+  margin: 0.22rem 0;
 }
 
 @media (max-width: 720px) {
@@ -1789,8 +1886,82 @@ body.is-job-busy a[href*="busy=rehydrate"] {
   cursor: default;
 }
 
+.resume-pdf-btn {
+  position: relative;
+}
+
+.resume-pdf-badge {
+  position: absolute;
+  top: -0.2rem;
+  right: -0.35rem;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.2rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #0b0f14;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1rem;
+  text-align: center;
+}
+
 .sheet-ico {
   display: block;
+}
+
+.vac-meta-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.resume-pdf-card {
+  width: min(100%, 520px);
+  max-height: min(86vh, 640px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.resume-pdf-hint {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.resume-pdf-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.resume-pdf-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.resume-pdf-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+  border-radius: 8px;
+}
+
+.resume-pdf-item-meta {
+  font-size: 0.85rem;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.resume-pdf-empty {
+  margin: 0;
 }
 
 .resume-text-card {
@@ -2285,19 +2456,5 @@ code {
   .wrap,
   .footer-inner {
     width: min(100% - 1.25rem, 920px);
-  }
-
-  .resume-table th.vac-meta,
-  .resume-table td.vac-meta {
-    width: 5.75rem;
-  }
-
-  .resume-table th.actions,
-  .resume-table td.actions {
-    width: 7.5rem;
-  }
-
-  .action-stack {
-    width: 6.75rem;
   }
 }

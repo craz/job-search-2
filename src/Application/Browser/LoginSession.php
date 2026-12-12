@@ -6,6 +6,7 @@ namespace JobSearch\Application\Browser;
 use JobSearch\Domain\Browser\BrowserGateway;
 use JobSearch\Domain\Browser\BrowserLoginResult;
 use JobSearch\Domain\Applicant\ApplicantPages;
+use JobSearch\Infrastructure\Applicant\CaptchaForm;
 use Playwright\Page\PageInterface;
 
 /**
@@ -45,6 +46,13 @@ final class LoginSession
             $lastResumeCheckAt = 0;
 
             while (time() < $deadline) {
+                // Та же капча, что при apply: 2captcha/rucaptcha → TG fallback.
+                if (CaptchaForm::pageHasCaptcha($page)) {
+                    $this->pages->solveCaptchaIfPresent($page, 'login');
+                    usleep(1_500_000);
+                    continue;
+                }
+
                 if ($this->isStillOnLogin($page)) {
                     // Даём спокойно ввести пароль / пройти капчу — без reload.
                     usleep(1_500_000);

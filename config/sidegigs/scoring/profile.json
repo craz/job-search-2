@@ -1,0 +1,26 @@
+{
+  "_comment": "Гипотеза весов v1 для оценки подработок. Не смешивать с config/scoring основного Job Search.",
+  "schema_version": 1,
+  "profile_id": "job-search-2-sidegigs",
+  "profile_version": 1,
+  "prompt_version": "sidegigs-v1",
+  "weights": {
+    "competence": 0.20,
+    "economics": 0.22,
+    "pay_speed": 0.18,
+    "effort": 0.10,
+    "feasibility": 0.10,
+    "compatibility": 0.10,
+    "risks": 0.05,
+    "prospects": 0.05
+  },
+  "thresholds": {
+    "apply_min_score": 0.68,
+    "maybe_min_score": 0.45,
+    "min_confidence_for_apply": 0.40
+  },
+  "notes": [
+    "Отсутствие оплаты → не авто-SKIP; снижаем economics/pay_speed confidence.",
+    "Часовая ставка считается детерминированно в PHP при budget+hours."
+  ]
+}

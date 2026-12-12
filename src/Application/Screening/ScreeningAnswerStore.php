@@ -86,6 +86,40 @@ final class ScreeningAnswerStore implements ScreeningAnswerMemory
         return $changed;
     }
 
+    /**
+     * Корпус Q&A для DevAI: уникальные по norm, свежие сверху.
+     *
+     * @return list<array{question: string, answer: string}>
+     */
+    public function corpus(int $limit = 120): array
+    {
+        $limit = max(1, $limit);
+        $items = $this->items();
+        usort($items, static function (array $a, array $b): int {
+            return ((float) ($b['ts'] ?? 0)) <=> ((float) ($a['ts'] ?? 0));
+        });
+        $out = [];
+        $seen = [];
+        foreach ($items as $it) {
+            $q = trim((string) ($it['question'] ?? ''));
+            $a = trim((string) ($it['answer'] ?? ''));
+            if ($q === '' || $a === '') {
+                continue;
+            }
+            $key = (string) ($it['norm'] ?? self::norm($q));
+            if ($key === '' || isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $out[] = ['question' => $q, 'answer' => $a];
+            if (count($out) >= $limit) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
     /** @return list<array<string, mixed>> */
     public function items(): array
     {

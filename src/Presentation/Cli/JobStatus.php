@@ -3,23 +3,36 @@ declare(strict_types=1);
 
 namespace JobSearch\Presentation\Cli;
 
+use JobSearch\Infrastructure\Job\JobBusy;
+
 /**
- * Маркер фонового UI-job: data/cache/job.status.json.
+ * Маркер фонового UI/schedule-job: статус в PostgresCache (js2_cache.job_status).
  */
 final class JobStatus
 {
-    public function __construct(private readonly string $path) {}
+    private readonly JobBusy $busy;
+
+    public function __construct(JobBusy $busy)
+    {
+        $this->busy = $busy;
+    }
+
+    public static function fromProjectRoot(string $root): self
+    {
+        return new self(JobBusy::fromProjectRoot($root));
+    }
+
+    public function busy(): JobBusy
+    {
+        return $this->busy;
+    }
 
     /** @param array<string, mixed> $data */
     public function write(array $data): void
     {
-        $data['updated_at'] = time();
-        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRETTY_PRINT);
-        if ($json === false) {
-            return;
+        if (!isset($data['slot']) && isset($data['job'])) {
+            $data['slot'] = JobBusy::slotForCommand((string) $data['job']);
         }
-        $tmp = $this->path . '.tmp';
-        file_put_contents($tmp, $json . "\n");
-        rename($tmp, $this->path);
+        $this->busy->write($data);
     }
 }

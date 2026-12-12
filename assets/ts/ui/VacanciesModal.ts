@@ -7,6 +7,10 @@ type VacancyItem = {
   key_skills: string[];
   salary_text: string;
   area_text: string;
+  employment_text?: string;
+  schedule_text?: string;
+  experience_text?: string;
+  work_format_text?: string;
   outcome: string;
   verdict: string;
   reason: string;
@@ -317,13 +321,15 @@ export class VacanciesModal {
     }
 
     if (this.detailDescriptionEl !== null) {
-      const text =
-        item.description !== ''
-          ? this.formatDescription(item.description)
-          : item.error !== ''
-            ? `Ошибка: ${item.error}`
-            : 'Описание пустое в Core.';
-      this.detailDescriptionEl.textContent = text;
+      if (item.description !== '') {
+        this.detailDescriptionEl.innerHTML = this.formatDescriptionHtml(
+          this.enrichDescription(item, item.description),
+        );
+      } else if (item.error !== '') {
+        this.detailDescriptionEl.textContent = `Ошибка: ${item.error}`;
+      } else {
+        this.detailDescriptionEl.textContent = 'Описание пустое в Core.';
+      }
     }
   }
 
@@ -355,19 +361,157 @@ export class VacanciesModal {
     return 'без оценки';
   }
 
-  /** Core иногда схлопывает \\n — вернуть читаемые абзацы по заголовкам секций. */
-  private formatDescription(raw: string): string {
-    let text = raw.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').trim();
-    if (!text.includes('\n')) {
-      text = text
-        .replace(
-          /\s+((?:Ваши задачи|Мы жд[её]м(?:\s+от\s+вас)?|Обязанности|Требования|Будет преимуществом|Условия|Ключевые навыки)\s*:)/gi,
-          '\n\n$1',
-        )
-        .replace(/\s+([;—]\s*)/g, '\n$1')
-        .replace(/\s+(\d+\.\s+)/g, '\n$1');
+  /** Magritte иногда склеивает label+value без пробела. */
+  private cleanFactLabel(raw: string, labels: string[]): string {
+    let t = raw.replace(/\u00a0/g, ' ').replace(/\s+/gu, ' ').trim();
+    if (t === '') {
+      return '';
     }
-    return text.replace(/\n{3,}/g, '\n\n');
+    for (const lab of labels) {
+      const esc = lab.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      t = t.replace(new RegExp(`^${esc}\\s*[:.]?\\s*`, 'iu'), '');
+      t = t.replace(new RegExp(`^${esc}(?=\\p{L})`, 'iu'), '');
+    }
+    return t.trim();
+  }
+
+  /** Если нет Magritte-шапки — подставить ЗП/город/график из полей карточки. */
+  private enrichDescription(item: VacancyItem, desc: string): string {
+    const body = desc.trim();
+    if (/(?:^|\n)\s*(?:Опубликована|Зарплата)\s*:/iu.test(body) || /\s+---\s+/u.test(body)) {
+      return body;
+    }
+    const lines: string[] = [];
+    const salary = this.cleanFactLabel(item.salary_text ?? '', ['Зарплата', 'З/п', 'Вилка']);
+    const area = this.cleanFactLabel(item.area_text ?? '', ['Где работать', 'Регион', 'Город']);
+    const emp = this.cleanFactLabel(item.employment_text ?? '', ['Тип занятости', 'Занятость']);
+    const sched = this.cleanFactLabel(item.schedule_text ?? '', ['График работы', 'График']);
+    const exp = this.cleanFactLabel(item.experience_text ?? '', ['Опыт работы', 'Опыт']);
+    const wf = this.cleanFactLabel(item.work_format_text ?? '', ['Формат работы', 'Формат']);
+    if (salary !== '') {
+      lines.push(`Зарплата: ${salary}`);
+    }
+    if (area !== '') {
+      lines.push(`Где работать: ${area}`);
+    }
+    const graph = [emp, sched].filter((v) => v !== '').join(' · ');
+    if (graph !== '') {
+      lines.push(`График: ${graph}`);
+    }
+    const expLabel = exp === '' ? '' : /^опыт/iu.test(exp) ? exp : `Опыт ${exp}`;
+    const cond = [expLabel, wf].filter((v) => v !== '').join(' · ');
+    if (cond !== '') {
+      lines.push(`Условия: ${cond}`);
+    }
+    if (lines.length === 0) {
+      return body;
+    }
+    const head = lines.join('\n');
+    return body !== '' ? `${head}\n\n---\n\n${body}` : head;
+  }
+
+  /**
+   * Плоский текст HH → секции + списки по «;» (как VacanciesPageView::formatDescriptionHtml).
+   */
+  private formatDescriptionHtml(raw: string): string {
+    const headers =
+      'Опубликована|Зарплата|Где работать|График|Условия|' +
+      'Чем предстоит заниматься|Чем предстоит работать|Ваши задачи|Задачи|' +
+      'Обязанности|Наши ожидания|Мы жд[её]м(?:\\s+от\\s+вас)?|Требования|' +
+      'Будет преимуществом|Будет плюсом|Мы предлагаем|Что мы предлагаем|' +
+      'Ключевые навыки|О проекте|О компании|О нас|О вакансии|Описание|' +
+      'Особенности позиции|Технологический стек|' +
+      'Вы будете|Мы ищем|Нам важно|Что нужно|Что делаем|Ожидаем';
+    const bareHeaders =
+      'Вы будете|Нам важно|Будет плюсом|Будет преимуществом|' +
+      'Мы предлагаем|Что мы предлагаем|Обязанности|Требования|Ваши задачи';
+
+    let text = raw
+      .replace(/\u00a0/g, ' ')
+      .replace(/[ \t]+/gu, ' ')
+      .replace(/\s*\n\s*/gu, '\n')
+      .trim();
+    if (text === '') {
+      return '';
+    }
+
+    text = text.replace(/\s+---\s+/gu, '\n\n');
+    text = text.replace(new RegExp(`(?:\\A|(?<=[.!?]\\s)|(?<=\\n))((${headers})\\s*:)`, 'giu'), '\n\n$1');
+    text = text.replace(
+      new RegExp(`(?:\\A|(?<=[.!?]\\s)|(?<=\\n))((${bareHeaders}))(?=\\s+[A-ZА-ЯЁ])`, 'gu'),
+      '\n\n$1:',
+    );
+    text = text.replace(/\n{3,}/gu, '\n\n');
+
+    const blocks = text.split(/\n{2,}/u);
+    const html: string[] = [];
+    const headerRe = new RegExp(`^(${headers})\\s*:\\s*([\\s\\S]*)$`, 'iu');
+
+    for (const blockRaw of blocks) {
+      const block = blockRaw.trim();
+      if (block === '') {
+        continue;
+      }
+      const m = block.match(headerRe);
+      if (m !== null) {
+        const title = m[1].trim();
+        const body = (m[2] ?? '').trim();
+        html.push(`<p class="vacancy-desc-h"><strong>${this.escapeHtml(title)}:</strong></p>`);
+        const titleLow = title.toLowerCase();
+        const items =
+          titleLow === 'график' || titleLow === 'условия'
+            ? this.splitDescriptionDots(body)
+            : this.splitDescriptionItems(body);
+        if (items.length > 1) {
+          html.push('<ul class="vacancy-desc-list">');
+          for (const it of items) {
+            html.push(`<li>${this.escapeHtml(it)}</li>`);
+          }
+          html.push('</ul>');
+        } else if (body !== '') {
+          html.push(`<p>${this.escapeHtml(body)}</p>`);
+        }
+        continue;
+      }
+
+      const items = this.splitDescriptionItems(block);
+      if (items.length > 1 && block.length > 120) {
+        html.push('<ul class="vacancy-desc-list">');
+        for (const it of items) {
+          html.push(`<li>${this.escapeHtml(it)}</li>`);
+        }
+        html.push('</ul>');
+      } else {
+        html.push(`<p>${this.escapeHtml(block).replace(/\n/g, '<br>')}</p>`);
+      }
+    }
+
+    return html.join('');
+  }
+
+  private splitDescriptionItems(body: string): string[] {
+    const trimmed = body.trim();
+    if (trimmed === '') {
+      return [];
+    }
+    return trimmed
+      .split(/\s*;\s*/u)
+      .map((p) => p.trim())
+      .filter((p) => p !== '');
+  }
+
+  private splitDescriptionDots(body: string): string[] {
+    const trimmed = body.trim();
+    if (trimmed === '') {
+      return [];
+    }
+    if (trimmed.includes(' · ')) {
+      return trimmed
+        .split(/\s*·\s*/u)
+        .map((p) => p.trim())
+        .filter((p) => p !== '');
+    }
+    return this.splitDescriptionItems(trimmed);
   }
 
   private clearDetail(): void {

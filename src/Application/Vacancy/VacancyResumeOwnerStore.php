@@ -11,12 +11,64 @@ use JobSearch\Infrastructure\Cache\Cache;
  *
  * suitable_peers — резюме, в чьей suitable-выдаче вакансия реально была.
  * candidates — пул для DevAI (может быть шире: все профили).
+ *
+ * Производительность: in-memory memo на жизнь процесса + optional deferPersist
+ * (много put → один cache->set), иначе Postgres JSONB all()+set на каждый put = O(n²).
  */
 final class VacancyResumeOwnerStore
 {
     public const CACHE_KEY = 'vacancy_resume_owner';
 
+    /** @var array<string, array{
+     *   resume_id: string,
+     *   resume_title: string,
+     *   decided_at: string,
+     *   source: string,
+     *   reason: string,
+     *   candidates: list<string>,
+     *   suitable_peers: list<string>
+     * }>|null */
+    private ?array $memo = null;
+
+    private bool $deferPersist = false;
+
+    private bool $dirty = false;
+
     public function __construct(private readonly Cache $cache) {}
+
+    /**
+     * Копить put/putMany в memo без записи в Cache до commitDefer().
+     * Вложенные beginDefer игнорируются.
+     */
+    public function beginDefer(): void
+    {
+        if ($this->deferPersist) {
+            return;
+        }
+        $this->all(); // прогреть memo
+        $this->deferPersist = true;
+        $this->dirty = false;
+    }
+
+    /** Сбросить накопленное в Cache (если были изменения). */
+    public function commitDefer(): void
+    {
+        if (!$this->deferPersist) {
+            return;
+        }
+        $this->deferPersist = false;
+        if ($this->dirty && $this->memo !== null) {
+            $this->cache->set(self::CACHE_KEY, $this->memo);
+        }
+        $this->dirty = false;
+    }
+
+    /** Сброс memo (редко; после внешнего изменения ключа). */
+    public function forgetMemo(): void
+    {
+        $this->memo = null;
+        $this->dirty = false;
+    }
 
     /**
      * @return array{
@@ -53,9 +105,14 @@ final class VacancyResumeOwnerStore
      */
     public function all(): array
     {
+        if ($this->memo !== null) {
+            return $this->memo;
+        }
         $entry = $this->cache->get(self::CACHE_KEY);
         if ($entry === null || !is_array($entry->payload)) {
-            return [];
+            $this->memo = [];
+
+            return $this->memo;
         }
         $out = [];
         foreach ($entry->payload as $vacancyId => $row) {
@@ -72,11 +129,11 @@ final class VacancyResumeOwnerStore
                 $candidates[] = $resumeId;
             }
             $suitable = $this->normalizeIdList($row['suitable_peers'] ?? null);
-            // Старые записи без suitable_peers: не подставляем весь candidates-пул.
+            // suitable_peers = факт HH suitable. Owner сюда НЕ дописываем
+            // (иначе mergeOwned тащит чужой SERP в «Смотрим» owner’а).
+            // Старые записи без peers: считаем, что видел только owner.
             if ($suitable === []) {
                 $suitable = [$resumeId];
-            } elseif (!in_array($resumeId, $suitable, true)) {
-                $suitable[] = $resumeId;
             }
             $out[$vacancyId] = [
                 'resume_id' => $resumeId,
@@ -88,8 +145,9 @@ final class VacancyResumeOwnerStore
                 'suitable_peers' => array_values(array_unique($suitable)),
             ];
         }
+        $this->memo = $out;
 
-        return $out;
+        return $this->memo;
     }
 
     /**
@@ -115,7 +173,8 @@ final class VacancyResumeOwnerStore
         }
         $all = $this->all();
         $all[$vacancyExternalId] = $row;
-        $this->cache->set(self::CACHE_KEY, $all);
+        $this->memo = $all;
+        $this->persistMemo();
     }
 
     /**
@@ -149,7 +208,8 @@ final class VacancyResumeOwnerStore
             $all[$ext] = $row;
             $n++;
         }
-        $this->cache->set(self::CACHE_KEY, $all);
+        $this->memo = $all;
+        $this->persistMemo();
 
         return $n;
     }
@@ -180,9 +240,24 @@ final class VacancyResumeOwnerStore
             }
             $all[$ext] = $row;
         }
-        $this->cache->set(self::CACHE_KEY, $all);
+        $this->memo = $all;
+        $this->persistMemo();
 
         return count($all);
+    }
+
+    private function persistMemo(): void
+    {
+        if ($this->memo === null) {
+            return;
+        }
+        if ($this->deferPersist) {
+            $this->dirty = true;
+
+            return;
+        }
+        $this->cache->set(self::CACHE_KEY, $this->memo);
+        $this->dirty = false;
     }
 
     /**
@@ -240,12 +315,10 @@ final class VacancyResumeOwnerStore
         $cand[] = $resumeId;
         $cand = array_values(array_unique($cand));
 
+        // Только фактические suitable-peers; owner ≠ автоматически peer.
         $suitable = $this->normalizeIdList($suitablePeers);
         if ($suitable === []) {
             $suitable = [$resumeId];
-        } else {
-            $suitable[] = $resumeId;
-            $suitable = array_values(array_unique($suitable));
         }
 
         return [

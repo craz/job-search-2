@@ -17,6 +17,7 @@ use JobSearch\Application\Vacancy\AssignVacancyResume;
 use JobSearch\Application\Vacancy\AppliedHistoryForResume;
 use JobSearch\Application\Vacancy\AppliedVacancyIndex;
 use JobSearch\Application\Vacancy\ListForResume;
+use JobSearch\Application\Vacancy\VacancyTrashStore;
 use JobSearch\Application\Vacancy\BotWallRehydrateStore;
 use JobSearch\Application\Vacancy\ListBotWallRehydrate;
 use JobSearch\Application\Vacancy\VacancyResumeOwnerStore;
@@ -29,10 +30,12 @@ use JobSearch\Domain\Account\HhApi;
 use JobSearch\Domain\Core\CoreApi;
 use JobSearch\Domain\Scoring\ScoringApi;
 use JobSearch\Infrastructure\Cache\Cache;
-use JobSearch\Infrastructure\Cache\FileCache;
+use JobSearch\Infrastructure\Cache\CacheFactory;
 use JobSearch\Infrastructure\Config\Env;
 use JobSearch\Infrastructure\Core\CurlCoreClient;
 use JobSearch\Infrastructure\Hh\HhClient;
+use JobSearch\Infrastructure\Job\JobBusy;
+use JobSearch\Infrastructure\Resume\PgsqlResumePdfVersionStore;
 use JobSearch\Infrastructure\Scoring\LocalDevAiScoring;
 use JobSearch\Presentation\Controller\ApplicationsController;
 use JobSearch\Presentation\Controller\MeController;
@@ -72,12 +75,58 @@ use JobSearch\Presentation\View\ExcludedCompaniesPageView;
 use JobSearch\Presentation\View\HtmlPageView;
 use JobSearch\Presentation\View\RejectionsPageView;
 use JobSearch\Presentation\View\ScheduleNote;
+use JobSearch\Presentation\View\SideGigsPageView;
 use JobSearch\Presentation\View\VacanciesPageView;
 use JobSearch\Presentation\View\View;
 use JobSearch\Presentation\View\ViteAssets;
+use JobSearch\Application\SideGig\ListSideGigs;
+use JobSearch\Application\SideGig\PrepareSideGigReply;
+use JobSearch\Application\SideGig\SideGigAssessmentStore;
+use JobSearch\Application\SideGig\SideGigOfferStore;
+use JobSearch\Application\SideGig\SideGigProfileCatalog;
+use JobSearch\Application\SideGig\UpdateSideGigStatus;
 
 $root = dirname(__DIR__);
 require $root . '/vendor/autoload.php';
+
+$wantJson = isset($_GET['format']) && $_GET['format'] === 'json';
+$busy = isset($_GET['busy']) ? (string) $_GET['busy'] : '';
+$job = isset($_GET['job']) ? (string) $_GET['job'] : '';
+
+// Poll статуса — самый частый запрос busy-экрана. До Env/Cache/View, чтобы не ждать
+// зависшую главную на однопоточном php -S.
+if ($wantJson && $job === 'status') {
+    $busyJob = JobBusy::fromProjectRoot($root);
+    $snap = $busyJob->read();
+    $snap['busy'] = $busyJob->isBusy();
+    respondJson($snap);
+}
+
+// Скачивание PDF из журнала — тоже рано: не должно ждать главную / DevAI poll.
+if ($job === 'resume_pdf_file') {
+    $id = (int) ($_GET['id'] ?? 0);
+    $store = PgsqlResumePdfVersionStore::fromProjectRoot($root);
+    $meta = $id > 0 ? $store->get($id) : null;
+    $bytes = $id > 0 ? $store->getBytes($id) : null;
+    if ($meta === null || $bytes === null) {
+        http_response_code(404);
+        header('Content-Type: text/plain; charset=utf-8');
+        echo 'PDF version not found';
+        exit;
+    }
+    $filename = $meta->originalFilename !== '' ? $meta->originalFilename : ('resume-' . $meta->id . '.pdf');
+    $filename = str_replace(['"', "\r", "\n"], '', $filename);
+    $asciiName = 'resume-' . $meta->id . '.pdf';
+    header('Content-Type: application/pdf');
+    header('Content-Length: ' . (string) strlen($bytes));
+    header(
+        'Content-Disposition: attachment; filename="' . $asciiName . '"; filename*=UTF-8\'\''
+        . rawurlencode($filename),
+    );
+    header('Cache-Control: private, max-age=0, no-cache');
+    echo $bytes;
+    exit;
+}
 
 $config = Env::load($root . '/.env');
 $storage = $config->get('HH_STORAGE_STATE')
@@ -86,12 +135,7 @@ $sessionExists = is_readable($storage);
 $cacheDir = $root . '/data/cache';
 
 /** @var Cache $cache */
-$cache = new FileCache($cacheDir);
-$statusFile = $cacheDir . '/job.status.json';
-
-$wantJson = isset($_GET['format']) && $_GET['format'] === 'json';
-$busy = isset($_GET['busy']) ? (string) $_GET['busy'] : '';
-$job = isset($_GET['job']) ? (string) $_GET['job'] : '';
+$cache = CacheFactory::fromProjectRoot($root);
 
 $vite = new ViteAssets($root);
 $view = new HtmlPageView($vite);
@@ -353,6 +397,59 @@ if ($page === 'errors' && !$wantJson && $busy === '') {
     exit;
 }
 
+if ($page === 'sidegigs' && !$wantJson && $busy === '') {
+    $sidegigCache = CacheFactory::fromProjectRoot($root);
+    $action = trim((string) ($_GET['action'] ?? ''));
+    $flash = trim((string) ($_GET['flash'] ?? ''));
+    $flashOk = ($_GET['ok'] ?? '') !== '0';
+    if ($action === 'prepare') {
+        $prep = new PrepareSideGigReply(
+            new SideGigOfferStore($sidegigCache),
+            new SideGigAssessmentStore($sidegigCache),
+            $sidegigCache,
+        );
+        $result = $prep->prepare(
+            trim((string) ($_GET['source'] ?? 'hh')),
+            trim((string) ($_GET['vacancy'] ?? '')),
+        );
+        header('Location: /?page=sidegigs&flash=' . rawurlencode((string) ($result['message'] ?? ''))
+            . '&ok=' . (!empty($result['ok']) ? '1' : '0'));
+        exit;
+    }
+    if ($action === 'status') {
+        $upd = new UpdateSideGigStatus(new SideGigOfferStore($sidegigCache));
+        $ok = $upd->update(
+            trim((string) ($_GET['source'] ?? 'hh')),
+            trim((string) ($_GET['vacancy'] ?? '')),
+            trim((string) ($_GET['status'] ?? '')),
+            isset($_GET['agreed_amount']) && is_numeric($_GET['agreed_amount'])
+                ? (float) $_GET['agreed_amount'] : null,
+            trim((string) ($_GET['expected_pay_at'] ?? '')) ?: null,
+            trim((string) ($_GET['paid_at'] ?? '')) ?: null,
+        );
+        header('Location: /?page=sidegigs&flash=' . rawurlencode($ok ? 'Статус обновлён.' : 'Не найдено.')
+            . '&ok=' . ($ok ? '1' : '0'));
+        exit;
+    }
+    $payload = (new ListSideGigs(
+        new SideGigOfferStore($sidegigCache),
+        new SideGigAssessmentStore($sidegigCache),
+        new AppliedByVacancyStore($sidegigCache),
+        SideGigProfileCatalog::load($root),
+    ))->page(
+        trim((string) ($_GET['profile'] ?? '')),
+        trim((string) ($_GET['source'] ?? '')),
+        trim((string) ($_GET['recommendation'] ?? '')),
+        trim((string) ($_GET['status'] ?? '')),
+        trim((string) ($_GET['sort'] ?? 'discovered')),
+    );
+    $payload['flash'] = $flash;
+    $payload['ok'] = $flashOk;
+    $payload['selected'] = trim((string) ($_GET['id'] ?? ''));
+    (new SideGigsPageView($vite))->render($payload);
+    exit;
+}
+
 if ($page === 'companies' && !$wantJson && $busy === '') {
     $companiesView = new CompaniesPageView($vite);
     $companyFilter = trim((string) ($_GET['filter'] ?? 'all'));
@@ -475,11 +572,12 @@ if ($page === 'vacancies' && !$wantJson && $busy === '') {
         $appliedStore = new AppliedByVacancyStore($cache);
         $resumeViewsStore = new ResumeViewsStore($cache);
         $ownerStore = new VacancyResumeOwnerStore($cache);
-        $assignOwner = new AssignVacancyResume($ownerStore, $coreVacPage);
+        $assignOwner = new AssignVacancyResume($ownerStore, $coreVacPage, $cache);
         $vacancyErrorStore = new AppErrorStore($cache);
+        $vacancyTrash = new VacancyTrashStore($cache);
         $payload = (new VacancyPageController(
             new VacancyPage(
-                new ListForResume($coreVacPage),
+                new ListForResume($coreVacPage, $vacancyTrash),
                 new AppliedVacancyIndex($coreVacPage, $appliedStore),
                 new AppliedHistoryForResume($coreVacPage, $appliedStore),
                 $resumeViewsStore,
@@ -496,6 +594,7 @@ if ($page === 'vacancies' && !$wantJson && $busy === '') {
                     $appliedStore,
                     $coreVacPage,
                 ),
+                $cache,
             ),
         ))->page($resumeId, $resumeTitle, $filter, $selectedId, $scope, $resumeOptions, $vacancyQuery);
         $payload['flash'] = $flash;
@@ -579,14 +678,26 @@ if ($busy !== '' && !$wantJson) {
         $started = startBackgroundJob($root, $cacheDir, 'leave_old');
     } elseif ($busy === 'resume_views') {
         $started = startBackgroundJob($root, $cacheDir, 'resume_views');
+    } elseif ($busy === 'resume_pdf') {
+        $resumeId = trim((string) ($_GET['resume'] ?? ''));
+        $started = $resumeId !== ''
+            ? startBackgroundJob($root, $cacheDir, 'resume_pdf', '', $resumeId)
+            : false;
+    } elseif ($busy === 'sidegigs_search') {
+        $profileId = trim((string) ($_GET['profile'] ?? ''));
+        $started = startBackgroundJob($root, $cacheDir, 'sidegigs_search', $profileId);
+    } elseif ($busy === 'sidegigs_score') {
+        $limit = max(0, min(100, (int) ($_GET['limit'] ?? 20)));
+        $started = startBackgroundJob($root, $cacheDir, 'sidegigs_score', '', '', '', 'recent', '', $limit);
     }
     if (!$started) {
-        $snap = readJobStatus($statusFile);
+        $snap = readJobStatus($root);
         $cur = trim((string) ($snap['message'] ?? 'другое задание'));
         $return = trim((string) ($_GET['return'] ?? ''));
         $target = match ($return) {
             'errors' => '/?page=errors',
             'vacancies' => '/?page=vacancies',
+            'sidegigs' => '/?page=sidegigs',
             'chats' => '/?page=chats',
             'rehydrate' => '/?page=rehydrate',
             default => '/',
@@ -601,10 +712,17 @@ if ($busy !== '' && !$wantJson) {
     exit;
 }
 
-if ($wantJson && $job === 'status') {
-    $snap = readJobStatus($statusFile);
-    $snap['busy'] = uiJobIsBusy($statusFile);
-    respondJson($snap);
+if ($wantJson && $job === 'resume_pdf_versions') {
+    $resumeId = trim((string) ($_GET['resume'] ?? ''));
+    $store = PgsqlResumePdfVersionStore::fromProjectRoot($root);
+    if ($resumeId === '') {
+        respondJson(['ok' => true, 'counts' => $store->countsByResume(), 'items' => []]);
+    }
+    $items = array_map(
+        static fn ($v) => $v->toArray(),
+        $store->listForResume($resumeId),
+    );
+    respondJson(['ok' => true, 'resume_id' => $resumeId, 'items' => $items]);
 }
 
 if ($wantJson && $job === 'schedule_status') {
@@ -673,7 +791,7 @@ if ($wantJson && $job === 'apply') {
             'started' => false,
             'busy' => true,
             'message' => 'Уже выполняется другое задание — отклик не запущен.',
-            'status' => readJobStatus($statusFile),
+            'status' => readJobStatus($root),
         ]);
     }
     respondJson([
@@ -696,7 +814,7 @@ if ($wantJson && $job === 'apply_consider') {
             'started' => false,
             'busy' => true,
             'message' => 'Уже выполняется другое задание — пакетный отклик не запущен.',
-            'status' => readJobStatus($statusFile),
+            'status' => readJobStatus($root),
         ]);
     }
     respondJson([
@@ -715,7 +833,7 @@ if ($wantJson && $job === 'apply_errors') {
             'started' => false,
             'busy' => true,
             'message' => 'Уже выполняется другое задание — повтор ошибок не запущен.',
-            'status' => readJobStatus($statusFile),
+            'status' => readJobStatus($root),
         ]);
     }
     respondJson([
@@ -732,7 +850,7 @@ if ($wantJson && $job === 'rehydrate_bot_wall') {
             'started' => false,
             'busy' => true,
             'message' => 'Уже выполняется другое задание — перекачка не запущена.',
-            'status' => readJobStatus($statusFile),
+            'status' => readJobStatus($root),
         ]);
     }
     respondJson([
@@ -801,61 +919,77 @@ if ($wantJson && $job === 'vacancies_for_resume') {
 }
 
 if ($wantJson && $job === 'score_ten') {
+    // Синхронный DevAI на 100+ вакансий рвал HTTP → «Unexpected end of JSON input».
+    // Сразу JSON + nohup php bin/hh.php score-ten (без Playwright / JobBusy).
     $resumeId = trim((string) ($_GET['resume'] ?? ''));
-    try {
-        /** @var CoreApi $coreScore */
-        $coreScore = CurlCoreClient::fromConfig($config);
-        /** @var ScoringApi $scoring */
-        $scoring = LocalDevAiScoring::fromConfig($config, $coreScore, $root);
-        $listForScore = new ListForResume($coreScore);
-        $ownersForScore = new VacancyResumeOwnerStore($cache);
-        $controller = new VacancyScoreController(
-            new ScoreTen(
-                $coreScore,
-                $scoring,
-                new SyncResumeContext($coreScore, $cache),
-                $ownersForScore,
-            ),
-            new ScoreProgress($listForScore),
-        );
-        if ($resumeId === '') {
-            // «Оценить оставшиеся» — все актуальные резюме из кеша.
-            $resumeIds = [];
-            $resumesEntry = $cache->get('resumes');
-            $resumesPayload = $resumesEntry !== null && is_array($resumesEntry->payload)
-                ? $resumesEntry->payload
-                : [];
-            $resumeItems = is_array($resumesPayload['items'] ?? null)
-                ? $resumesPayload['items']
-                : (is_array($resumesPayload) ? $resumesPayload : []);
-            foreach ($resumeItems as $row) {
-                if (!is_array($row)) {
-                    continue;
-                }
-                // Кеш resumes с HH: external_id (не id / resume_id).
-                $rid = trim((string) (
-                    $row['external_id'] ?? $row['id'] ?? $row['resume_id'] ?? ''
-                ));
-                if ($rid !== '') {
-                    $resumeIds[] = $rid;
-                }
+    $resumeIds = [];
+    if ($resumeId !== '') {
+        $resumeIds = [$resumeId];
+    } else {
+        $resumesEntry = $cache->get('resumes');
+        $resumesPayload = $resumesEntry !== null && is_array($resumesEntry->payload)
+            ? $resumesEntry->payload
+            : [];
+        $resumeItems = is_array($resumesPayload['items'] ?? null)
+            ? $resumesPayload['items']
+            : [];
+        foreach ($resumeItems as $row) {
+            if (!is_array($row)) {
+                continue;
             }
-            if ($resumeIds === []) {
-                respondJson([
-                    'ok' => false,
-                    'enqueued' => 0,
-                    'message' => 'Нет резюме в кеше — сначала «Обновить» / load.',
-                ]);
+            $rid = trim((string) (
+                $row['external_id'] ?? $row['id'] ?? $row['resume_id'] ?? ''
+            ));
+            if ($rid !== '') {
+                $resumeIds[] = $rid;
             }
-            $result = $controller->forAllResumes($resumeIds, 40);
-            respondJson($result);
         }
-        $result = $controller->forResume($resumeId, 40);
-        $result['progress'] = $controller->progressForResume($resumeId);
-        respondJson($result);
-    } catch (Throwable $e) {
-        respondJson(['ok' => false, 'enqueued' => 0, 'message' => $e->getMessage()]);
     }
+    if ($resumeIds === []) {
+        respondJson([
+            'ok' => false,
+            'started' => false,
+            'enqueued' => 0,
+            'message' => 'Нет резюме в кеше — сначала «Обновить» / load.',
+        ]);
+    }
+
+    try {
+        $cache->set('scoring_watch', [
+            'resume_ids' => $resumeIds,
+            'enqueued' => 0,
+            'at' => time(),
+        ]);
+    } catch (Throwable) {
+        // не блокируем старт
+    }
+
+    if (!is_dir($cacheDir) && !mkdir($cacheDir, 0700, true) && !is_dir($cacheDir)) {
+        respondJson([
+            'ok' => false,
+            'started' => false,
+            'enqueued' => 0,
+            'message' => 'Не создать data/cache для лога score-ten.',
+        ]);
+    }
+
+    $php = PHP_BINARY !== '' ? PHP_BINARY : 'php';
+    $cmd = escapeshellarg($php) . ' ' . escapeshellarg($root . '/bin/hh.php') . ' score-ten';
+    if ($resumeId !== '') {
+        $cmd .= ' ' . escapeshellarg($resumeId);
+    }
+    $logFile = $cacheDir . '/job.log';
+    exec('nohup ' . $cmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1 &');
+
+    respondJson([
+        'ok' => true,
+        'started' => true,
+        'enqueued' => 0,
+        'resume_ids' => $resumeIds,
+        'message' => $resumeId !== ''
+            ? 'Догон DevAI по резюме запущен в фоне — смотри полоску.'
+            : 'Догон DevAI по всем резюме запущен в фоне — смотри полоски у строк.',
+    ]);
 }
 
 if ($wantJson && $job === 'score_one') {
@@ -930,26 +1064,70 @@ if ($wantJson && $job === 'vacancy_verdict') {
 }
 
 if ($wantJson && $job === 'score_progress') {
+    // Только из ui_home_summary — НЕ ходить в Core (summaryByResume вешает все воркеры php -S).
     $resumeId = trim((string) ($_GET['resume'] ?? ''));
-    try {
-        /** @var CoreApi $coreProgress */
-        $coreProgress = CurlCoreClient::fromConfig($config);
-        $controller = new VacancyScoreController(
-            new ScoreTen(
-                $coreProgress,
-                LocalDevAiScoring::fromConfig($config, $coreProgress, $root),
-                new SyncResumeContext($coreProgress, $cache),
-                new VacancyResumeOwnerStore($cache),
-            ),
-            new ScoreProgress(new ListForResume($coreProgress)),
-        );
-        if ($resumeId === '') {
-            respondJson(['ok' => false, 'message' => 'Укажите resume.']);
-        }
-        respondJson($controller->progressForResume($resumeId));
-    } catch (Throwable $e) {
-        respondJson(['ok' => false, 'message' => $e->getMessage()]);
+    if ($resumeId === '') {
+        respondJson(['ok' => false, 'message' => 'Укажите resume.']);
     }
+    $summaryEntry = $cache->get('ui_home_summary');
+    $byResume = is_array($summaryEntry?->payload['vacancies_by_resume'] ?? null)
+        ? $summaryEntry->payload['vacancies_by_resume']
+        : [];
+    $meta = is_array($byResume[$resumeId] ?? null) ? $byResume[$resumeId] : null;
+    $skip = (int) ($meta['skip_count'] ?? 0);
+    $consider = (int) ($meta['consider_count'] ?? 0);
+    $unscored = (int) ($meta['unscored_count'] ?? 0);
+    $total = max(0, $skip + $consider + $unscored);
+    if ($total === 0) {
+        $total = (int) ($meta['count'] ?? 0);
+    }
+    $done = $skip + $consider;
+    $pct = $total > 0 ? (int) min(100, round(100 * $done / $total)) : 0;
+    $active = $unscored > 0;
+    $message = $meta === null
+        ? 'Нет сводки пачки в кеше — обнови главную или «Качать suitable».'
+        : ($active
+            ? "DevAI по этому резюме: {$done}/{$total}, ждём {$unscored}…"
+            : ($total > 0
+                ? "По этому резюме оценка пачки: {$done}/{$total} (skip {$skip}, смотрим {$consider})."
+                : 'Нет скачанной пачки для этого резюме.'));
+
+    // Live bulk: LocalDevAiScoring пишет done/total в scoring_watch.
+    $watchEntry = $cache->get('scoring_watch');
+    $watch = is_array($watchEntry?->payload) ? $watchEntry->payload : [];
+    $watchIds = is_array($watch['resume_ids'] ?? null) ? $watch['resume_ids'] : [];
+    $watchAt = (int) ($watch['at'] ?? 0);
+    $watchTotal = (int) ($watch['total'] ?? 0);
+    $watchDone = (int) ($watch['done'] ?? 0);
+    $watchLive = $watchTotal > 0
+        && $watchAt > 0
+        && (time() - $watchAt) < 900
+        && in_array($resumeId, array_map('strval', $watchIds), true);
+    if ($watchLive) {
+        $active = $watchDone < $watchTotal;
+        $pct = (int) min(100, round(100 * $watchDone / max(1, $watchTotal)));
+        $message = $active
+            ? "DevAI сейчас: {$watchDone}/{$watchTotal} в этой пачке, ещё без оценки: {$unscored}."
+            : "Пачка DevAI: {$watchDone}/{$watchTotal} готово.";
+    }
+
+    respondJson([
+        'ok' => true,
+        'resume_id' => $resumeId,
+        'total' => $total,
+        'done' => $done,
+        'waiting' => $unscored,
+        'skip' => $skip,
+        'consider' => $consider,
+        'unscored' => $unscored,
+        'pct' => $pct,
+        'active' => $active,
+        'message' => $message,
+        'from_cache' => true,
+        'live' => $watchLive,
+        'live_done' => $watchDone,
+        'live_total' => $watchTotal,
+    ]);
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -1025,6 +1203,22 @@ if ($resumeTextsEntry !== null && is_array($resumeTextsEntry->payload)) {
     $resumeTexts = $resumeTextsEntry->payload;
 }
 
+$resumePdfCounts = [];
+$resumePdfVersions = [];
+try {
+    $pdfStore = PgsqlResumePdfVersionStore::fromProjectRoot($root);
+    $resumePdfCounts = $pdfStore->countsByResume();
+    foreach (array_keys($resumePdfCounts) as $rid) {
+        $resumePdfVersions[$rid] = array_map(
+            static fn ($v) => $v->toArray(),
+            $pdfStore->listForResume($rid),
+        );
+    }
+} catch (Throwable) {
+    $resumePdfCounts = [];
+    $resumePdfVersions = [];
+}
+
 /** @var array<string, array{search_run_id: string, count: int, status: string}> $vacanciesByResume */
 $vacanciesByResume = [];
 $dailyProgress = [
@@ -1036,16 +1230,14 @@ $dailyProgress = [
     'persisted' => false,
     'from_db' => false,
 ];
-// Короткий кеш сводки: php -S однопоточный, повторный F5 не должен снова долбить Core 8–12 с.
-$homeSummaryTtl = 20;
+// Сводка главной: php -S однопоточный — синхронный Core на каждый F5 вешает и HTML, и /style.css.
+// Есть снимок в кеше → отдаём его; Core только если снимка нет.
+$homeSummaryTtl = 120;
 $homeSummaryKey = 'ui_home_summary';
 $homeSummaryHit = false;
 $homeSummaryEntry = $cache->get($homeSummaryKey);
-if (
-    $homeSummaryEntry !== null
-    && is_array($homeSummaryEntry->payload)
-    && (time() - $homeSummaryEntry->savedAt) < $homeSummaryTtl
-) {
+$homeSummaryAge = $homeSummaryEntry !== null ? (time() - $homeSummaryEntry->savedAt) : null;
+if ($homeSummaryEntry !== null && is_array($homeSummaryEntry->payload)) {
     $cachedVacancies = $homeSummaryEntry->payload['vacancies_by_resume'] ?? null;
     $cachedProgress = $homeSummaryEntry->payload['daily_progress'] ?? null;
     if (is_array($cachedVacancies)) {
@@ -1056,11 +1248,16 @@ if (
         $dailyProgress = $cachedProgress;
     }
 }
+$homeSummaryFresh = $homeSummaryHit
+    && $homeSummaryAge !== null
+    && $homeSummaryAge < $homeSummaryTtl;
 if (!$homeSummaryHit) {
     try {
         /** @var CoreApi $coreForVacancies */
         $coreForVacancies = CurlCoreClient::fromConfig($config);
-        $vacanciesByResume = (new VacancyQueryController(new ListForResume($coreForVacancies)))->summaryByResume();
+        $vacanciesByResume = (new VacancyQueryController(
+            new ListForResume($coreForVacancies, new VacancyTrashStore($cache)),
+        ))->summaryByResume();
         $dailyProgress = (new ProgressController(
             new SyncDailyProgress($coreForVacancies, new CountTodayApplies($coreForVacancies)),
         ))->today($vacanciesByResume);
@@ -1068,9 +1265,13 @@ if (!$homeSummaryHit) {
             'vacancies_by_resume' => $vacanciesByResume,
             'daily_progress' => $dailyProgress,
         ]);
+        $homeSummaryHit = true;
+        $homeSummaryFresh = true;
     } catch (Throwable) {
         $vacanciesByResume = [];
     }
+} elseif (!$homeSummaryFresh) {
+    // Мягко протух: оставляем stale, не блокируем UI. Обновление — vacancies/schedule.
 }
 
 $flash = isset($_GET['flash']) ? (string) $_GET['flash'] : null;
@@ -1118,6 +1319,8 @@ $view->render([
     'resumes_cached_at' => $resumesCachedAt,
     'resumes_from_cache' => $resumesFromCache,
     'resume_texts' => $resumeTexts,
+    'resume_pdf_counts' => $resumePdfCounts,
+    'resume_pdf_versions' => $resumePdfVersions,
     'vacancies_by_resume' => $vacanciesByResume,
     'daily_progress' => $dailyProgress,
     'scoring_watch_ids' => $scoringWatchIds,
@@ -1148,45 +1351,15 @@ function jsonOrRedirect(string $message, bool $ok, bool $wantJson): never
 }
 
 /** @return array<string, mixed> */
-function readJobStatus(string $statusFile): array
+function readJobStatus(string $root): array
 {
-    if (!is_readable($statusFile)) {
-        return [
-            'state' => 'idle',
-            'ok' => null,
-            'message' => 'Нет активного задания.',
-        ];
-    }
-    $raw = file_get_contents($statusFile);
-    $data = is_string($raw) ? json_decode($raw, true) : null;
-    if (!is_array($data)) {
-        return [
-            'state' => 'idle',
-            'ok' => null,
-            'message' => 'Статус повреждён.',
-        ];
-    }
-    return $data;
+    return JobBusy::fromProjectRoot($root)->read();
 }
 
-/** Уже крутится UI-job (живой pid или свежий running без pid). Не убиваем — только детект. */
-function uiJobIsBusy(string $statusFile): bool
+/** Уже крутится HH-job (живой pid или свежий running без pid). Не убиваем — только детект. */
+function uiJobIsBusy(string $root): bool
 {
-    $data = readJobStatus($statusFile);
-    if (strtolower(trim((string) ($data['state'] ?? ''))) !== 'running') {
-        return false;
-    }
-    $updated = (int) ($data['updated_at'] ?? 0);
-    if ($updated > 0 && (time() - $updated) > 1800) {
-        return false;
-    }
-    $pid = (int) ($data['pid'] ?? 0);
-    if ($pid > 0) {
-        return function_exists('posix_kill') ? @posix_kill($pid, 0) : true;
-    }
-
-    // queued / ещё без pid — считаем busy, если статус свежий (<2 мин).
-    return $updated <= 0 || (time() - $updated) < 120;
+    return JobBusy::fromProjectRoot($root)->isBusy();
 }
 
 /**
@@ -1207,8 +1380,12 @@ function startBackgroundJob(
         throw new RuntimeException('Не удалось создать data/cache');
     }
 
-    $statusFile = $cacheDir . '/job.status.json';
-    if (uiJobIsBusy($statusFile)) {
+    $busy = JobBusy::fromProjectRoot($root);
+    $slot = JobBusy::slotForCommand($kind);
+    if (!$busy->tryMarkRunning($kind, $slot, [
+        'message' => 'Задание в очереди…',
+        'source' => 'ui',
+    ])) {
         return false;
     }
 
@@ -1247,25 +1424,40 @@ function startBackgroundJob(
         $cmd = $hh . ' leave-old';
     } elseif ($kind === 'resume_views') {
         $cmd = $hh . ' resume-views';
+    } elseif ($kind === 'resume_pdf') {
+        $cmd = $hh . ' resume-pdf';
+        if ($resumeId !== '') {
+            $cmd .= ' ' . escapeshellarg($resumeId);
+        }
+    } elseif ($kind === 'sidegigs_search') {
+        $cmd = $hh . ' sidegigs-search';
+        $profileId = trim($city);
+        if ($profileId !== '') {
+            $cmd .= ' ' . escapeshellarg($profileId);
+        }
+    } elseif ($kind === 'sidegigs_score') {
+        $cmd = $hh . ' sidegigs-score';
+        $limit = max(0, min(100, $limit));
+        if ($limit > 0) {
+            $cmd .= ' ' . escapeshellarg((string) $limit);
+        }
     } else {
         $cmd = $hh . ' refresh';
     }
 
-    // Сразу пишем running — poll не увидит пустоту до старта CLI.
-    file_put_contents(
-        $statusFile,
-        json_encode([
-            'state' => 'running',
-            'step' => 'queued',
+    // echo $! — сразу pid в JobBusy, иначе слот «running без pid» и через grace пускается второй Playwright.
+    $full = 'nohup ' . $cmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1 & echo $!';
+    $out = [];
+    exec($full, $out);
+    $pid = (int) trim((string) ($out[0] ?? ''));
+    if ($pid > 0) {
+        $busy->bindPid($pid, [
             'job' => $kind,
-            'ok' => null,
-            'message' => 'Задание в очереди…',
-            'updated_at' => time(),
-        ], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) . "\n",
-    );
-
-    $full = 'nohup ' . $cmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1 &';
-    exec($full);
+            'slot' => $slot,
+            'message' => 'Задание запущено (pid ' . $pid . ')…',
+            'source' => 'ui',
+        ]);
+    }
 
     return true;
 }

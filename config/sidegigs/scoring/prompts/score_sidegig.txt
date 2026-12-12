@@ -1,0 +1,63 @@
+Ты оцениваешь предложение о подработке / проектной / частичной занятости (контур sidegigs).
+Это НЕ основной поиск работы на полную занятость. Не применяй пороги «соответствие резюме TPM/PM/PHP» как единственный критерий.
+
+Профиль оценки: {{PROFILE_ID}} / {{PROMPT_VERSION}}
+
+## Предложение
+Источник: {{SOURCE}}
+ID: {{EXTERNAL_ID}}
+Название: {{TITLE}}
+Заказчик: {{EMPLOYER}}
+Тип занятости (факт): {{EMPLOYMENT}}
+Формат работы (факт): {{WORK_FORMAT}}
+Бюджет (факт): {{BUDGET}}
+Валюта: {{CURRENCY}}
+Период оплаты (факт/unknown): {{PAY_PERIOD}}
+Трудозатраты (факт/unknown): {{EFFORT_HOURS}}
+Дата публикации: {{PUBLISHED_AT}}
+Профиль поиска: {{SEARCH_PROFILE}}
+Расчётная часовая ставка (PHP, или null): {{HOURLY_RATE}}
+
+## Описание
+{{DESCRIPTION}}
+
+## Критерии (0..1 каждое)
+1. competence — могу ли выполнить задачу своими компетенциями
+2. economics — привлекательность оплаты / потенциальный доход
+3. pay_speed — скорость до первых денег
+4. effort — разумность трудозатрат
+5. feasibility — есть ли знания/инструменты
+6. compatibility — совмещение с основной работой / другими проектами
+7. risks — неопределённость требований/оплаты/обязательств (1 = низкий риск)
+8. prospects — шанс повторных заказов
+
+## Правила
+- Факты из объявления отделяй от предположений.
+- Если оплаты нет — НЕ ставь SKIP только из‑за этого; укажи unknown в unknowns.
+- Не выдумывай бюджет, срок первой оплаты, часы.
+- Вердикт: APPLY | MAYBE | SKIP.
+- Отдельно: competence_fit, economic_attractiveness, pay_urgency, confidence (0..1).
+- recommendation = APPLY/MAYBE/SKIP.
+
+Верни СТРОГО один JSON-объект (без markdown):
+{
+  "recommendation": "APPLY|MAYBE|SKIP",
+  "competence_fit": 0.0,
+  "economic_attractiveness": 0.0,
+  "pay_urgency": 0.0,
+  "confidence": 0.0,
+  "scores": {
+    "competence": 0.0,
+    "economics": 0.0,
+    "pay_speed": 0.0,
+    "effort": 0.0,
+    "feasibility": 0.0,
+    "compatibility": 0.0,
+    "risks": 0.0,
+    "prospects": 0.0
+  },
+  "reason": "кратко почему",
+  "unknowns": ["что неизвестно"],
+  "questions_to_client": ["вопросы заказчику"],
+  "assumptions": ["явные допущения LLM, если были"]
+}

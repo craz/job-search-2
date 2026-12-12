@@ -46,9 +46,15 @@ final class CaptchaForm
         '.bloko-modal img[src*="captcha" i]',
         '[data-qa*="captcha" i] img',
         '[class*="captcha" i] img',
+        'img[src*="captcha" i]',
+        'img[src*="hhcaptcha" i]',
+        'form img',
+        'main img',
         '[role="dialog"] img',
         'dialog img',
         '.bloko-modal img',
+        // /account/captcha: картинка без dialog/qa.
+        'body img',
     ];
 
     /** @var list<string> */
@@ -62,21 +68,50 @@ final class CaptchaForm
         '[class*="captcha" i] button[aria-label*="refresh" i]',
     ];
 
+    /**
+     * Только реальная UI-капча (модалка /account/captcha / img+поле).
+     * Не ловим красный текст «подтвердите, что вы не робот» на форме логина
+     * без модалки — иначе в TG уходит скрин главной без кода.
+     */
     public static function pageHasCaptcha(PageInterface $page): bool
     {
         $hit = $page->evaluate(<<<'JS'
 () => {
+  const visible = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 8 && r.height > 8;
+  };
   const u = location.href || '';
   if (/\/account\/captcha/i.test(u)) return true;
-  const body = (document.body && document.body.innerText || '').slice(0, 4000);
-  const input = document.querySelector(
-    'input[placeholder*="картинки" i], input[name*="captcha" i], input[data-qa*="captcha" i], [role="dialog"] input[type="text"], .bloko-modal input[type="text"]'
+
+  const captchaInput = document.querySelector(
+    'input[placeholder*="картинки" i], input[aria-label*="картинки" i], input[name*="captcha" i], input[data-qa*="captcha" i]'
   );
-  if (input && input.offsetParent !== null) return true;
-  if (/пройдите\s+капчу/i.test(body)) return true;
-  if (document.querySelector('[data-qa="account-captcha"], [data-qa="captcha"], .bloko-captcha, iframe[src*="captcha"]')) {
-    return true;
-  }
+  if (visible(captchaInput)) return true;
+
+  const captchaRoot = document.querySelector(
+    '[data-qa="account-captcha"], [data-qa="account-captcha-submit"], [data-qa="captcha"], .bloko-captcha, iframe[src*="captcha" i]'
+  );
+  if (visible(captchaRoot)) return true;
+
+  const captchaImg = document.querySelector(
+    'img[src*="captcha" i], [data-qa*="captcha" i] img, [class*="captcha" i] img'
+  );
+  if (visible(captchaImg)) return true;
+
+  // Заголовок модалки — не «не робот» на форме телефона.
+  const body = (document.body && document.body.innerText || '').slice(0, 6000);
+  if (/пройдите\s+капчу/i.test(body) && /текст\s+с\s+картинки/i.test(body)) return true;
+
+  // Страница вакансии целиком = «Подтвердите, что вы не робот» (+ картинка/кнопка).
+  const h1 = ((document.querySelector('h1') || {}).innerText || '').trim();
+  const title = (document.title || '').trim();
+  const wallTitle = /подтвердите.*не\s*робот|^я\s+не\s+робот$/i.test(h1 + ' ' + title);
+  if (wallTitle && (visible(captchaInput) || visible(captchaImg) || visible(captchaRoot))) return true;
+
   return false;
 }
 JS);
@@ -85,16 +120,94 @@ JS);
     }
 
     /**
+     * Страница-заглушка HH «не робот» / DDoS-Guard (без обязательной img-капчи).
+     */
+    public static function pageLooksLikeBotWall(PageInterface $page): bool
+    {
+        $hit = $page->evaluate(<<<'JS'
+() => {
+  const h1 = ((document.querySelector('h1') || {}).innerText || '').trim();
+  const title = (document.title || '').trim();
+  const body = ((document.body && document.body.innerText) || '').slice(0, 2000);
+  const blob = h1 + '\n' + title + '\n' + body;
+  return /подтвердите,?\s*что вы не робот|checking your browser|verify your browser|ddos[\s_-]*guard/i.test(blob);
+}
+JS);
+
+        return $hit === true;
+    }
+
+    /**
+     * Клик «Я не робот» / «Подтвердить», если это кнопка без текстовой капчи.
+     *
+     * @return bool true если кликнули
+     */
+    public static function tryClickNotRobot(PageInterface $page): bool
+    {
+        $clicked = $page->evaluate(<<<'JS'
+() => {
+  const nodes = [...document.querySelectorAll('button, a, [role="button"], input[type="submit"], label')];
+  const btn = nodes.find((el) => {
+    const t = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+    return /^(я\s+не\s+робот|подтвердить|continue|i'?m\s+not\s+a\s+robot)$/i.test(t)
+      || /^подтвердите,?\s*что вы не робот$/i.test(t);
+  });
+  if (!btn) return false;
+  btn.click();
+  return true;
+}
+JS);
+
+        return $clicked === true;
+    }
+
+    /**
      * Скрин только img капчи. False = не нашли элемент.
      */
     public static function cropImage(PageInterface $page, string $path): bool
     {
         $sel = self::firstVisibleSelector($page, self::IMAGE_SELECTORS);
-        if ($sel === null) {
+        if ($sel !== null) {
+            try {
+                $page->locator($sel)->first()->screenshot($path);
+                if (is_readable($path) && filesize($path) > 100) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                // fallback ниже
+            }
+        }
+
+        // Magritte /account/captcha: img без qa, иногда isVisible=false.
+        $box = $page->evaluate(<<<'JS'
+() => {
+  const imgs = [...document.querySelectorAll('img, canvas')];
+  let best = null;
+  let bestArea = 0;
+  for (const el of imgs) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 80 || r.height < 30) continue;
+    const area = r.width * r.height;
+    if (area > bestArea) {
+      bestArea = area;
+      best = { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+  }
+  return best;
+}
+JS);
+        if (!is_array($box) || !isset($box['width'], $box['height'])) {
             return false;
         }
         try {
-            $page->locator($sel)->first()->screenshot($path);
+            $page->screenshot($path, [
+                'clip' => [
+                    'x' => (float) $box['x'],
+                    'y' => (float) $box['y'],
+                    'width' => (float) $box['width'],
+                    'height' => (float) $box['height'],
+                ],
+            ]);
         } catch (\Throwable) {
             return false;
         }
@@ -111,7 +224,52 @@ JS);
         }
         $fieldSel = self::firstVisibleSelector($page, self::INPUT_SELECTORS);
         if ($fieldSel === null) {
-            throw new \RuntimeException('Поле ввода капчи на странице не найдено');
+            // Magritte / account captcha: input есть, но Playwright isVisible врёт.
+            $filled = $page->evaluate(
+                <<<'JS'
+(code) => {
+  const inputs = [...document.querySelectorAll('input[type="text"], input:not([type])')];
+  const field = inputs.find((el) => {
+    if (!el || el.disabled) return false;
+    const ph = (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '');
+    const name = (el.getAttribute('name') || '') + ' ' + (el.getAttribute('data-qa') || '');
+    if (/картинк|captcha/i.test(ph + name)) return true;
+    const root = el.closest('[role="dialog"], dialog, .bloko-modal, [class*="captcha" i]');
+    return !!root;
+  });
+  if (!field) return false;
+  field.focus();
+  field.value = '';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.value = code;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+}
+JS,
+                $code,
+            );
+            if ($filled !== true) {
+                throw new \RuntimeException('Поле ввода капчи на странице не найдено');
+            }
+            usleep(random_int(200_000, 600_000));
+            $clicked = $page->evaluate(<<<'JS'
+() => {
+  const btns = [...document.querySelectorAll('button, [role="button"], input[type="submit"]')];
+  const send = btns.find((b) => /отправить/i.test((b.textContent || b.value || '').trim()));
+  if (!send) return false;
+  send.click();
+  return true;
+}
+JS);
+            if ($clicked !== true) {
+                try {
+                    $page->keyboard()->press('Enter');
+                } catch (\Throwable) {
+                }
+            }
+
+            return;
         }
         $loc = $page->locator($fieldSel);
         try {
