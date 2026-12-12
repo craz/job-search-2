@@ -4,12 +4,13 @@
 **Что делает:** keyword-SERP HH (`employment_form=PROJECT|PART`, `work_format=REMOTE`) → Core ingest upsert → overlay `sidegigs_offers` → DevAI-оценка в `sidegigs_assessments` (не Core assessments).  
 **Где код:** `Application/SideGig/*`, `Infrastructure/SideGig/HhSideGigSource`, `LocalDevAiSideGigScoring`, UI `/?page=sidegigs`, CLI `hh.php sidegigs-search|sidegigs-score`.
 
+**Расписание:** отдельной задачи нет — поиск + оценка pending вшиты в job `vacancies` / `vacancies-full` (после suitable SERP). Ручной CLI/UI «Искать» / «Оценить» остаются.
+
 ## Границы
 
 | Не трогаем | Делаем отдельно |
 |--|--|
-| `FetchSuitable`, schedule vacancies, `score_vacancy.txt` | `config/sidegigs/profiles.json` |
-| Core `assessments` основного scoring | `js2_cache.sidegigs_assessments` |
+| `score_vacancy.txt`, Core `assessments` | `config/sidegigs/profiles.json`, `sidegigs_assessments` |
 | Авто-apply / apply-offer | Подготовка черновика; **send до D7 (17.12.2026) выключен** |
 
 Контур маркируется `contour=sidegig`. Совпадение с основной вакансией — тот же HH `external_id` / Core upsert; UI показывает «уже откликались» через `AppliedByVacancyStore`.

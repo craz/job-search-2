@@ -26,8 +26,8 @@ Live-статус: `GET /?job=schedule_status&format=json&task=chats|resume_view
 | `apply_offer` | 60 с | `apply-offer` | TG: при «Смотрим» ≥5 (10:00–23:00 МСК) — оффер go / число(пачка) / no; на go — apply-consider по всем резюме (**первый в JSON** — приоритет над sync) |
 | `chats` | 600 с | `chats` | синк чатов HH |
 | `resume_views` | 600 с | `resume-views` | просмотры резюме |
-| `vacancies` | 1800 с | `vacancies` | **shallow:** первые **5** стр. suitable (`items_on_page=100`, `publication_time`) → detail+DevAI на новые; без полного обхода ленты |
-| `vacancies_full` | 7200 с | `vacancies-full` | **full:** ingest-окно + ids-only до `hh_total` (сверка покрытия); новые → DevAI |
+| `vacancies` | 1800 с | `vacancies` | **shallow:** первые **5** стр. suitable → detail+DevAI на новые; затем **подработки** (все профили + DevAI pending, `SIDEGIGS_SCORE_LIMIT` default 20) |
+| `vacancies_full` | 7200 с | `vacancies-full` | **full:** сверка покрытия suitable + тот же хвост подработок |
 
 Новые задачи — строка в JSON (`id`, `command`, `every_seconds`, `enabled`). Белый список команд в `RunScheduledTasks`.
 

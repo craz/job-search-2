@@ -1093,6 +1093,97 @@ TXT;
         }
     }
 
+    /**
+     * Хвост vacancies-job: поиск всех профилей sidegigs + DevAI на pending/heuristic.
+     * Ошибки не валят suitable (fail-open).
+     *
+     * @return string короткий хвост для message job status
+     */
+    private function runSidegigsAfterVacancies(
+        string $storage,
+        \JobSearch\Infrastructure\Config\Config $config,
+        \JobSearch\Infrastructure\Cache\Cache $cache,
+        CoreApi $core,
+        JobStatus $status,
+    ): string {
+        try {
+            $status->write([
+                'state' => 'running',
+                'step' => 'sidegigs',
+                'ok' => null,
+                'message' => 'Подработки: поиск на HH…',
+                'pid' => getmypid(),
+            ]);
+            /** @var BrowserGateway $browser */
+            $browser = PlaywrightBrowserGateway::fromConfig($config);
+            try {
+                $pages = $this->applicantPages($config);
+                $catalog = SideGigProfileCatalog::load($this->root);
+                $fetch = new FetchSideGigs(
+                    $browser,
+                    $pages,
+                    new HhSideGigSource($pages),
+                    $core,
+                    new SideGigOfferStore($cache),
+                    $catalog,
+                );
+                $totals = ['found' => 0, 'ingested' => 0, 'reused' => 0, 'failed' => 0];
+                foreach ($catalog->list() as $profile) {
+                    $pid = (string) ($profile['id'] ?? '');
+                    if ($pid === '') {
+                        continue;
+                    }
+                    $status->write([
+                        'state' => 'running',
+                        'step' => 'sidegigs',
+                        'ok' => null,
+                        'message' => 'Подработки: профиль ' . $pid . '…',
+                        'pid' => getmypid(),
+                    ]);
+                    $result = $fetch->fetch($storage, $pid);
+                    $totals['found'] += (int) ($result['found'] ?? 0);
+                    $totals['ingested'] += (int) ($result['ingested'] ?? 0);
+                    $totals['reused'] += (int) ($result['reused'] ?? 0);
+                    $totals['failed'] += (int) ($result['failed'] ?? 0);
+                }
+            } finally {
+                try {
+                    $browser->close();
+                } catch (\Throwable) {
+                }
+            }
+
+            $scoreLimit = max(1, min(100, (int) (getenv('SIDEGIGS_SCORE_LIMIT') ?: 20)));
+            $status->write([
+                'state' => 'running',
+                'step' => 'sidegigs_score',
+                'ok' => null,
+                'message' => sprintf('Подработки: оценка DevAI (до %d)…', $scoreLimit),
+                'pid' => getmypid(),
+            ]);
+            $scoring = LocalDevAiSideGigScoring::fromConfig($config, $this->root);
+            $scoreResult = (new ScoreSideGigs(
+                new SideGigOfferStore($cache),
+                new SideGigAssessmentStore($cache),
+                $scoring,
+            ))->scorePending($scoreLimit, false);
+
+            return sprintf(
+                'Подработки: найдено %d, ingest %d, reuse %d, ошибок %d; оценено %d (fail %d).',
+                $totals['found'],
+                $totals['ingested'],
+                $totals['reused'],
+                $totals['failed'],
+                (int) ($scoreResult['scored'] ?? 0),
+                (int) ($scoreResult['failed'] ?? 0),
+            );
+        } catch (\Throwable $e) {
+            error_log('[sidegigs_in_vacancies] ' . $e->getMessage());
+
+            return 'Подработки: сбой (' . mb_substr($e->getMessage(), 0, 120) . ').';
+        }
+    }
+
     /** Оценка подработок → js2_cache (не Core assessments). */
     private function sidegigsScore(string $limitRaw): int
     {
@@ -2125,9 +2216,15 @@ TXT;
                 ]);
             }
 
-            // Гасим Playwright node ДО reconcile — иначе Chrome висит час+ и мешает apply.
+            // Гасим Playwright suitable ДО sidegigs — FetchSideGigs откроет свой Chromium.
             $browser->close();
             $browser = null;
+
+            // Подработки в том же job vacancies / vacancies-full (не отдельный schedule).
+            $sidegigNote = $this->runSidegigsAfterVacancies($storage, $config, $cache, $core, $status);
+            if ($sidegigNote !== '') {
+                $message .= ' ' . $sidegigNote;
+            }
 
             // Playwright уже не нужен: освобождаем слот ДО owner-reconcile,
             // иначе pending TG-go ждёт, пока peer/owner держит busy.
