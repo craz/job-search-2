@@ -24,7 +24,7 @@ Live-статус: `GET /?job=schedule_status&format=json&task=chats|resume_view
 | id | every | команда | смысл |
 |--|--|--|
 | `apply_offer` | 60 с | `apply-offer` | TG: при «Смотрим» ≥5 (10:00–23:00 МСК) — оффер go / число(пачка) / no; на go — apply-consider по всем резюме (**первый в JSON** — приоритет над sync) |
-| `chats` | 600 с | `chats` | синк чатов HH |
+| `chats` | 3600 с | `chats` | полный список + digests (до 500) + сразу TG на внимание |
 | `resume_views` | 600 с | `resume-views` | просмотры резюме |
 | `vacancies` | 1800 с | `vacancies` | **shallow:** первые **5** стр. suitable → detail+DevAI на новые; затем **подработки** (все профили + DevAI pending, `SIDEGIGS_SCORE_LIMIT` default 20) |
 | `vacancies_full` | 7200 с | `vacancies-full` | **full:** сверка покрытия suitable + тот же хвост подработок |

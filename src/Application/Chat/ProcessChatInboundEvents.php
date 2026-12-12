@@ -13,10 +13,12 @@ use Playwright\Page\PageInterface;
  * Накопительная регистрация событий до replaceAll.
  * Приоритет fetch: unread / delta → очередь хвоста; TG только live+open.
  * Статичный DISCARD/INTERVIEW — один chat_data на отпечаток карточки (не вечный backfill).
+ * Часовой sync: высокий MAX_FETCH — проходим всех кандидатов за один прогон, затем TG.
  */
 final class ProcessChatInboundEvents
 {
-    public const MAX_FETCH = 25;
+    /** Лимит digests за sync; schedule раз в час → покрываем весь ranked-хвост. */
+    public const MAX_FETCH = 500;
     public const QUEUE_CACHE_KEY = 'chat_inbound_fetch_queue';
 
     private readonly ChatInboundFetchedStore $fetched;
@@ -67,8 +69,9 @@ final class ProcessChatInboundEvents
         $this->seedFetchedFromKnownEvents($chats);
 
         $ranked = $this->rankCandidates($chats, $prevById);
-        $toFetch = array_slice($ranked, 0, self::MAX_FETCH);
-        $overflow = array_slice($ranked, self::MAX_FETCH);
+        $maxFetch = $this->maxFetchLimit();
+        $toFetch = array_slice($ranked, 0, $maxFetch);
+        $overflow = array_slice($ranked, $maxFetch);
         /** @var list<array{chat: ChatSummary, live: bool, score: int}> $requeue */
         $requeue = [];
 
@@ -144,11 +147,15 @@ final class ProcessChatInboundEvents
 
         $tg = ['sent' => 0, 'skipped' => 0, 'failed' => 0];
         try {
+            // Сразу после проверки: новые → retry failed → весь pending, требующий внимания.
             $tg = $this->notifier->notifyNew($newEvents);
             $retry = $this->notifier->retryFailed();
-            $tg['sent'] += (int) ($retry['sent'] ?? 0);
-            $tg['failed'] += (int) ($retry['failed'] ?? 0);
-            $tg['skipped'] += (int) ($retry['skipped'] ?? 0);
+            $flush = $this->notifier->flushPendingAttention();
+            foreach ([$retry, $flush] as $part) {
+                $tg['sent'] += (int) ($part['sent'] ?? 0);
+                $tg['failed'] += (int) ($part['failed'] ?? 0);
+                $tg['skipped'] += (int) ($part['skipped'] ?? 0);
+            }
         } catch (\Throwable $e) {
             $errors[] = 'tg: ' . mb_substr($e->getMessage(), 0, 200);
         }
@@ -340,6 +347,17 @@ final class ProcessChatInboundEvents
         $ageH = max(0, (int) ((time() - $ts) / 3600));
 
         return max(0, 100 - min(100, $ageH));
+    }
+
+    /** CHATS_INBOUND_MAX_FETCH перекрывает дефолт (1…2000). */
+    private function maxFetchLimit(): int
+    {
+        $env = getenv('CHATS_INBOUND_MAX_FETCH');
+        if ($env !== false && trim((string) $env) !== '' && ctype_digit(trim((string) $env))) {
+            return max(1, min(2000, (int) trim((string) $env)));
+        }
+
+        return self::MAX_FETCH;
     }
 
     /**

@@ -10,9 +10,9 @@
     {
       "id": "chats",
       "command": "chats",
-      "every_seconds": 600,
+      "every_seconds": 3600,
       "enabled": true,
-      "label": "Скачать чаты с HH"
+      "label": "Чаты HH: полный список + digests + TG на внимание (раз в час)"
     },
     {
       "id": "resume_views",

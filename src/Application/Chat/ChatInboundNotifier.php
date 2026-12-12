@@ -63,6 +63,23 @@ final class ChatInboundNotifier
     }
 
     /**
+     * После полного sync: дослать всё ещё pending, что prefs считают «на внимание».
+     *
+     * @return array{sent: int, skipped: int, failed: int}
+     */
+    public function flushPendingAttention(): array
+    {
+        $pending = [];
+        foreach ($this->store->pendingTelegram() as $event) {
+            if ($event->tgStatus === ChatInboundEvent::TG_PENDING) {
+                $pending[] = $event;
+            }
+        }
+
+        return $this->deliver($pending, false);
+    }
+
+    /**
      * @param list<ChatInboundEvent> $events
      *
      * @return array{sent: int, skipped: int, failed: int}

@@ -35,7 +35,7 @@ declare(strict_types=1);
  *   leave-rejections           UI-job: покинуть на HH все чаты-отказы
  *   leave-old                  UI-job: покинуть на HH чаты старше 1 месяца
  *   resume-views               UI-job: просмотры резюме HH → PostgresCache
- *   schedule                   демон: config/schedule.json (чаты каждые 10 мин)
+ *   schedule                   демон: config/schedule.json (чаты раз в час)
  *   schedule-once | schedule-status | schedule-stop
  *   sidegigs-search [profileId]  подработки HH (PROJECT/PART+REMOTE)
  *   sidegigs-score [limit]       DevAI: без оценки + heuristic → js2_cache

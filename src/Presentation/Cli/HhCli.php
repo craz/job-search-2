@@ -209,7 +209,7 @@ Commands:
   leave-rejections           UI-job: покинуть на HH все чаты-отказы
   leave-old                  UI-job: покинуть на HH чаты старше 1 месяца
   resume-views               UI-job: просмотры резюме HH → PostgresCache
-  schedule                   демон: задачи из config/schedule.json (чаты каждые 10 мин)
+  schedule                   демон: задачи из config/schedule.json (чаты раз в час)
   schedule-once              один тик планировщика (для cron)
   schedule-status            JSON: running / last_run задач
   schedule-stop              остановить schedule-демон
