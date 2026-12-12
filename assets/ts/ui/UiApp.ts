@@ -2,6 +2,7 @@ import { LiveReload } from '../shared/LiveReload';
 import { CityModal } from './CityModal';
 import { CitySwitchForm } from './CitySwitchForm';
 import { FlashBanner } from './FlashBanner';
+import { ResumePdfModal } from './ResumePdfModal';
 import { ResumeTextModal } from './ResumeTextModal';
 import { ScoreTenActions } from './ScoreTenActions';
 import { ScoringProgressBar } from './ScoringProgressBar';
@@ -20,6 +21,11 @@ export class UiApp {
     const resumeText = ResumeTextModal.fromDocument();
     if (resumeText !== null) {
       resumeText.bind();
+    }
+
+    const resumePdf = ResumePdfModal.fromDocument();
+    if (resumePdf !== null) {
+      resumePdf.bind();
     }
 
     const vacancies = VacanciesModal.fromDocument();

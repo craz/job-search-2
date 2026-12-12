@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / "data" / "cache"
 JOB_PATH = CACHE / "job.status.json"
 SCHEDULE_PATH = CACHE / "schedule_state.json"
+SCHEDULE_LOG_PATH = CACHE / "schedule.log"
+OPS_EVENTS_PATH = CACHE / "ops_events.log"
+OPS_CURSOR_PATH = CACHE / "ui_ops_log.cursor.json"
 APPLIED_PATH = CACHE / "applied_by_vacancy.json"
 APP_ERRORS_PATH = CACHE / "app_errors.json"
 REJECTIONS_PATH = CACHE / "chat_rejections.json"
@@ -24,6 +28,7 @@ OWNER_PATH = CACHE / "vacancy_resume_owner.json"
 RESUMES_PATH = CACHE / "resumes.json"
 SCHEDULE_CFG = ROOT / "config" / "schedule.json"
 ENV_PATH = ROOT / ".env"
+POSTGRES_DOCKER = os.environ.get("LIVE_PG_DOCKER", "job_search_ref-postgres-1")
 
 # Короткие ярлыки как ListPage::RESUME_LABELS.
 RESUME_LABELS = {
@@ -32,7 +37,34 @@ RESUME_LABELS = {
     "d7cf4e9eff11521f2e0039ed1f504a67754631": "PHP",
 }
 
-PGHOST = os.environ.get("LIVE_PGHOST", "172.20.0.8")
+def resolve_pghost() -> str:
+    """IP Core Postgres: env → docker inspect → fallback (IP контейнера плавает)."""
+    for key in ("LIVE_PGHOST", "CORE_PGHOST"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return val
+    try:
+        proc = subprocess.run(
+            [
+                "docker",
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                POSTGRES_DOCKER,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        ip = (proc.stdout or "").strip()
+        if proc.returncode == 0 and ip:
+            return ip
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "172.20.0.7"
+
+
+PGHOST = resolve_pghost()
 PGPORT = os.environ.get("LIVE_PGPORT", "5432")
 PGUSER = os.environ.get("LIVE_PGUSER", "job_search")
 PGPASSWORD = os.environ.get("LIVE_PGPASSWORD", "job_search")
@@ -40,6 +72,9 @@ PGDATABASE = os.environ.get("LIVE_PGDATABASE", "job_search")
 
 _BALANCE_CACHE: dict[str, object] = {"at": 0.0, "value": None, "provider": ""}
 _BALANCE_TTL_SEC = 60.0
+_ops_busy_fp: str | None = None
+_ops_unit_fp: str | None = None
+_OPS_KEEP = 2000
 
 
 def utc_now() -> datetime:
@@ -54,6 +89,64 @@ def read_json(path: Path) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _psql_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PGPASSWORD"] = PGPASSWORD
+    return env
+
+
+def read_js2_cache(key: str) -> dict | list | None:
+    """payload из js2_cache; None если ключа нет."""
+    sql = (
+        "SELECT encode(convert_to(payload::text, 'UTF8'), 'hex') "
+        f"FROM js2_cache WHERE cache_key = {sql_literal(key)} LIMIT 1;"
+    )
+    proc = subprocess.run(
+        [
+            "psql",
+            "-h",
+            PGHOST,
+            "-p",
+            PGPORT,
+            "-U",
+            PGUSER,
+            "-d",
+            PGDATABASE,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-At",
+            "-c",
+            sql,
+        ],
+        env=_psql_env(),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    hex_out = (proc.stdout or "").strip()
+    if not hex_out:
+        return None
+    try:
+        raw = bytes.fromhex(hex_out).decode("utf-8")
+        data = json.loads(raw)
+    except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data
+
+
+def read_cache_wrap(key: str, fallback: Path | None = None) -> dict:
+    """Как FileCache-файл: {saved_at, payload}. job_status — сырой dict без обёртки."""
+    payload = read_js2_cache(key)
+    if payload is not None:
+        if key == "job_status" and isinstance(payload, dict):
+            return payload
+        return {"saved_at": 0, "payload": payload}
+    if fallback is not None:
+        return read_json(fallback)
+    return {}
 
 
 def pid_alive(pid: int) -> bool:
@@ -292,7 +385,7 @@ def build_rows() -> list[dict]:
     now = utc_now()
     rows: list[dict] = []
 
-    job = read_json(JOB_PATH)
+    job = read_cache_wrap("job_status", JOB_PATH)
     pid = int(job.get("pid") or 0)
     state = str(job.get("state") or "idle")
     alive = pid_alive(pid)
@@ -327,7 +420,7 @@ def build_rows() -> list[dict]:
         }
     )
 
-    sched_wrap = read_json(SCHEDULE_PATH)
+    sched_wrap = read_cache_wrap("schedule_state", SCHEDULE_PATH)
     payload = sched_wrap.get("payload") if isinstance(sched_wrap.get("payload"), dict) else {}
     labels = schedule_labels()
     daemon_pid = int(payload.get("pid") or 0)
@@ -457,7 +550,7 @@ def build_rows() -> list[dict]:
 
 def applied_counts() -> tuple[int, int, str | None]:
     """Реальные отклики (кнопка «Откликнуться» / apply) из FileCache — не вердикт DevAI APPLY."""
-    wrap = read_json(APPLIED_PATH)
+    wrap = read_cache_wrap("applied_by_vacancy", APPLIED_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else wrap
     if not isinstance(payload, dict):
         return 0, 0, None
@@ -525,7 +618,7 @@ def run_psql(sql: str) -> None:
 
 
 def sync_suitable_run_stats() -> int:
-    wrap = read_json(SUITABLE_STATS_PATH)
+    wrap = read_cache_wrap("suitable_run_stats", SUITABLE_STATS_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else wrap
     by_id = payload.get("by_id") if isinstance(payload, dict) else None
     if not isinstance(by_id, dict) or not by_id:
@@ -609,7 +702,7 @@ ON CONFLICT (search_run_id) DO UPDATE SET
 
 
 def sync_applied_events() -> int:
-    wrap = read_json(APPLIED_PATH)
+    wrap = read_cache_wrap("applied_by_vacancy", APPLIED_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else wrap
     if not isinstance(payload, dict) or not payload:
         return 0
@@ -663,7 +756,7 @@ ON CONFLICT (vacancy_external_id) DO UPDATE SET
 def live_resume_ids() -> set[str]:
     """Актуальные resume_id с HH (кеш resumes); fallback — RESUME_LABELS."""
     titles: set[str] = set()
-    wrap = read_json(RESUMES_PATH)
+    wrap = read_cache_wrap("resumes", RESUMES_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else {}
     items = payload.get("items") if isinstance(payload, dict) else []
     if isinstance(items, list):
@@ -702,7 +795,7 @@ CREATE INDEX IF NOT EXISTS ui_rejection_events_resume_idx
 def sync_rejection_events() -> int:
     """Архив chat_rejections → Postgres. Без даты и мёртвые резюме пропускаем."""
     ensure_rejection_events_table()
-    wrap = read_json(REJECTIONS_PATH)
+    wrap = read_cache_wrap("chat_rejections", REJECTIONS_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else wrap
     items = payload.get("items") if isinstance(payload, dict) else None
     if not isinstance(items, list) or not items:
@@ -788,7 +881,7 @@ CREATE INDEX IF NOT EXISTS ui_apply_fail_events_failed_at_idx
 def sync_apply_fail_events() -> int:
     """Сбои/скип TG из app_errors — чтобы на графике откликов было видно «15 попыток → 14+1»."""
     ensure_apply_fail_table()
-    wrap = read_json(APP_ERRORS_PATH)
+    wrap = read_cache_wrap("app_errors", APP_ERRORS_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else wrap
     items = payload.get("items") if isinstance(payload, dict) else None
     if not isinstance(items, list) or not items:
@@ -851,7 +944,7 @@ ON CONFLICT (id) DO UPDATE SET
 
 
 def sync_vacancy_owner() -> int:
-    wrap = read_json(OWNER_PATH)
+    wrap = read_cache_wrap("vacancy_resume_owner", OWNER_PATH)
     payload = wrap.get("payload") if isinstance(wrap.get("payload"), dict) else wrap
     if not isinstance(payload, dict) or not payload:
         return 0
@@ -904,7 +997,7 @@ def sync_resume_stats() -> int:
     day = datetime.now(timezone.utc).astimezone(msk).strftime("%Y-%m-%d")
 
     titles: dict[str, str] = {}
-    resumes_wrap = read_json(RESUMES_PATH)
+    resumes_wrap = read_cache_wrap("resumes", RESUMES_PATH)
     rpayload = resumes_wrap.get("payload") if isinstance(resumes_wrap.get("payload"), dict) else {}
     items = rpayload.get("items") if isinstance(rpayload, dict) else []
     if isinstance(items, list):
@@ -917,7 +1010,7 @@ def sync_resume_stats() -> int:
 
     owned: dict[str, int] = {}
     shared: dict[str, int] = {}
-    owner_wrap = read_json(OWNER_PATH)
+    owner_wrap = read_cache_wrap("vacancy_resume_owner", OWNER_PATH)
     opayload = owner_wrap.get("payload") if isinstance(owner_wrap.get("payload"), dict) else owner_wrap
     if isinstance(opayload, dict):
         for row in opayload.values():
@@ -933,7 +1026,7 @@ def sync_resume_stats() -> int:
 
     applied_today: dict[str, int] = {}
     applied_total: dict[str, int] = {}
-    applied_wrap = read_json(APPLIED_PATH)
+    applied_wrap = read_cache_wrap("applied_by_vacancy", APPLIED_PATH)
     apayload = applied_wrap.get("payload") if isinstance(applied_wrap.get("payload"), dict) else applied_wrap
     if isinstance(apayload, dict):
         for row in apayload.values():
@@ -1015,10 +1108,417 @@ _STATS_EVERY_SEC = 30.0
 _last_stats_at = 0.0
 
 
+def ensure_ops_log_table() -> None:
+    run_psql(
+        """
+CREATE TABLE IF NOT EXISTS ui_ops_log (
+  id bigserial PRIMARY KEY,
+  ts timestamptz NOT NULL,
+  source text NOT NULL,
+  level text NOT NULL DEFAULT 'info',
+  line text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ui_ops_log_ts_idx ON ui_ops_log (ts DESC);
+CREATE INDEX IF NOT EXISTS ui_ops_log_source_idx ON ui_ops_log (source, ts DESC);
+"""
+    )
+
+
+def _ops_cursor_load() -> dict:
+    data = read_json(OPS_CURSOR_PATH)
+    return data if isinstance(data, dict) else {}
+
+
+def _ops_cursor_save(data: dict) -> None:
+    try:
+        OPS_CURSOR_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _insert_ops_rows(rows: list[tuple[str, str, str, str]]) -> int:
+    """rows: (ts_iso_or_sql, source, level, line). ts уже sql_literal+::timestamptz или now()."""
+    if not rows:
+        return 0
+    values = []
+    for ts_sql, source, level, line in rows:
+        values.append(
+            "("
+            + ", ".join(
+                [
+                    ts_sql,
+                    sql_literal(source),
+                    sql_literal(level),
+                    sql_literal(line[:2000]),
+                ]
+            )
+            + ")"
+        )
+    for i in range(0, len(values), 100):
+        chunk = values[i : i + 100]
+        run_psql(
+            f"""
+INSERT INTO ui_ops_log (ts, source, level, line) VALUES
+{',\n'.join(chunk)};
+"""
+        )
+    return len(values)
+
+
+def _parse_schedule_log_line(raw: str) -> tuple[str, str, str] | None:
+    """→ (ts_sql, level, line) или None. Только строки вида `[…Z] …`."""
+    text = raw.strip()
+    if not text.startswith("[") or "]" not in text:
+        return None
+    stamp, rest = text[1:].split("]", 1)
+    stamp = stamp.strip()
+    body = rest.strip()
+    if not body:
+        return None
+    # 2026-12-10 11:26:30Z
+    if not (stamp.endswith("Z") and len(stamp) >= 19):
+        return None
+    iso = stamp.replace(" ", "T")
+    if not iso.endswith("Z"):
+        iso += "Z"
+    ts_sql = ts_literal(iso) + "::timestamptz"
+    level = "info"
+    low = body.lower()
+    if "error" in low or "fail" in low or "login_required" in low:
+        level = "error"
+    elif "skip " in low or "snooze" in low:
+        level = "warn"
+    return ts_sql, level, body
+
+
+def sync_ops_log_schedule() -> int:
+    """Хвост schedule.log → ui_ops_log (по byte offset)."""
+    if not SCHEDULE_LOG_PATH.is_file():
+        return 0
+    cur = _ops_cursor_load()
+    size = SCHEDULE_LOG_PATH.stat().st_size
+    # Первый запуск — не заливаем весь архив, только хвост ~64 KiB.
+    if "schedule_offset" not in cur:
+        offset = max(0, size - 65536)
+        cur["schedule_offset"] = offset
+        _ops_cursor_save(cur)
+        if offset > 0:
+            # выровнять на начало строки
+            with SCHEDULE_LOG_PATH.open("rb") as fh:
+                fh.seek(offset)
+                drop = fh.readline()
+                offset = fh.tell() if drop else offset
+            cur["schedule_offset"] = offset
+            _ops_cursor_save(cur)
+    offset = int(cur.get("schedule_offset") or 0)
+    if size < offset:
+        offset = 0
+    if size == offset:
+        return 0
+    with SCHEDULE_LOG_PATH.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read()
+        new_offset = fh.tell()
+    try:
+        text = chunk.decode("utf-8", errors="replace")
+    except Exception:
+        text = ""
+    # неполная последняя строка — оставить в файле на следующий тик
+    if chunk and not chunk.endswith(b"\n"):
+        nl = text.rfind("\n")
+        if nl < 0:
+            return 0
+        text = text[: nl + 1]
+        new_offset = offset + len(chunk[: nl + 1])
+    rows: list[tuple[str, str, str, str]] = []
+    for line in text.splitlines():
+        parsed = _parse_schedule_log_line(line)
+        if parsed is None:
+            continue
+        ts_sql, level, body = parsed
+        rows.append((ts_sql, "schedule", level, body))
+    n = _insert_ops_rows(rows)
+    cur["schedule_offset"] = new_offset
+    _ops_cursor_save(cur)
+    return n
+
+
+def sync_ops_log_busy() -> int:
+    """Смена job_status → одна строка лога."""
+    global _ops_busy_fp
+    job = read_cache_wrap("job_status", JOB_PATH)
+    if not isinstance(job, dict) or not job:
+        return 0
+    state = str(job.get("state") or "idle")
+    step = str(job.get("step") or "")
+    message = str(job.get("message") or "")
+    jname = str(job.get("job") or job.get("slot") or "")
+    progress = job.get("progress") if isinstance(job.get("progress"), dict) else {}
+    p_index = progress.get("index")
+    p_total = progress.get("total")
+    prog = ""
+    if isinstance(p_index, (int, float)) and isinstance(p_total, (int, float)) and p_total:
+        prog = f" {int(p_index)}/{int(p_total)}"
+    fp = f"{state}|{jname}|{step}|{prog}|{message}"
+    if fp == _ops_busy_fp:
+        return 0
+    _ops_busy_fp = fp
+    level = "info"
+    if state in ("stale",) or job.get("ok") is False:
+        level = "error"
+    elif state in ("done", "idle") and not message:
+        level = "info"
+    parts = [p for p in [state, jname, step] if p]
+    head = " · ".join(parts) if parts else "busy"
+    line = f"{head}{prog}"
+    if message:
+        line += f" — {message}"
+    return _insert_ops_rows([("now()", "busy", level, line)])
+
+
+def sync_ops_log_units() -> int:
+    """Смена active/failed user-systemd UI/schedule/grafana-sync."""
+    global _ops_unit_fp
+    units = (
+        "job-search-2-ui.service",
+        "job-search-2-schedule.service",
+        "job-search-2-grafana-sync.service",
+    )
+    states: list[str] = []
+    for unit in units:
+        try:
+            proc = subprocess.run(
+                ["systemctl", "--user", "is-active", unit],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            st = (proc.stdout or proc.stderr or "").strip() or "unknown"
+        except (OSError, subprocess.SubprocessError):
+            st = "unknown"
+        short = unit.replace("job-search-2-", "").replace(".service", "")
+        states.append(f"{short}={st}")
+    fp = ";".join(states)
+    if fp == _ops_unit_fp:
+        return 0
+    prev = _ops_unit_fp
+    _ops_unit_fp = fp
+    if prev is None:
+        # первый тик после старта синка — без спама, только запомнить
+        return 0
+    level = "error" if any("=failed" in s or "=inactive" in s for s in states) else "info"
+    return _insert_ops_rows([("now()", "systemd", level, fp)])
+
+
+def prune_ops_log() -> None:
+    run_psql(
+        f"""
+DELETE FROM ui_ops_log
+WHERE id < coalesce(
+  (SELECT max(id) FROM ui_ops_log) - {_OPS_KEEP},
+  0
+);
+"""
+    )
+
+
+def _parse_ops_events_line(raw: str) -> tuple[str, str, str, str] | None:
+    """`[tsZ] source rest` → (ts_sql, source, level, line)."""
+    text = raw.strip()
+    if not text.startswith("[") or "]" not in text:
+        return None
+    stamp, rest = text[1:].split("]", 1)
+    stamp = stamp.strip()
+    rest = rest.strip()
+    if not (stamp.endswith("Z") and len(stamp) >= 19 and rest):
+        return None
+    iso = stamp.replace(" ", "T")
+    if not iso.endswith("Z"):
+        iso += "Z"
+    parts = rest.split(" ", 1)
+    source = parts[0].strip() or "ops"
+    body = parts[1].strip() if len(parts) > 1 else rest
+    if not body:
+        return None
+    level = "info"
+    low = body.lower()
+    if "error" in low or "ошибка" in low or "fail" in low or "login_required" in low:
+        level = "error"
+    elif "скип" in low or "skip" in low or "snooze" in low or "warn" in low:
+        level = "warn"
+    return ts_literal(iso) + "::timestamptz", source, level, body
+
+
+def sync_ops_log_events() -> int:
+    """Хвост ops_events.log (pace/captcha/отклик по вакансии)."""
+    if not OPS_EVENTS_PATH.is_file():
+        return 0
+    cur = _ops_cursor_load()
+    size = OPS_EVENTS_PATH.stat().st_size
+    if "ops_events_offset" not in cur:
+        offset = max(0, size - 65536)
+        if offset > 0:
+            with OPS_EVENTS_PATH.open("rb") as fh:
+                fh.seek(offset)
+                fh.readline()
+                offset = fh.tell()
+        cur["ops_events_offset"] = offset
+        _ops_cursor_save(cur)
+    offset = int(cur.get("ops_events_offset") or 0)
+    if size < offset:
+        offset = 0
+    if size == offset:
+        return 0
+    with OPS_EVENTS_PATH.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read()
+        new_offset = fh.tell()
+    text = chunk.decode("utf-8", errors="replace")
+    if chunk and not chunk.endswith(b"\n"):
+        nl = text.rfind("\n")
+        if nl < 0:
+            return 0
+        text = text[: nl + 1]
+        new_offset = offset + len(chunk[: nl + 1])
+    rows: list[tuple[str, str, str, str]] = []
+    for line in text.splitlines():
+        parsed = _parse_ops_events_line(line)
+        if parsed is None:
+            continue
+        ts_sql, source, level, body = parsed
+        rows.append((ts_sql, source, level, body))
+    n = _insert_ops_rows(rows)
+    cur["ops_events_offset"] = new_offset
+    _ops_cursor_save(cur)
+    return n
+
+
+def _strip_html(text: str) -> str:
+    t = re.sub(r"<[^>]+>", "", text)
+    t = (
+        t.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&nbsp;", " ")
+        .replace("<code>", "")
+        .replace("</code>", "")
+    )
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def sync_ops_log_telegram() -> int:
+    """Свежие TG DM (анкета / капча / оффер / письмо) → ui_ops_log."""
+    cur = _ops_cursor_load()
+    since = str(cur.get("tg_dm_since") or "").strip()
+    if not since:
+        # Первый заход — хвост 3 часа, не вся история.
+        since = (utc_now().timestamp() - 3 * 3600)
+        since = datetime.fromtimestamp(float(since), tz=timezone.utc).isoformat()
+    sql = f"""
+SELECT
+  at::text,
+  kind,
+  direction,
+  vacancy_external_id,
+  left(regexp_replace(coalesce(text, ''), E'[\\n\\r\\t]+', ' ', 'g'), 500)
+FROM telegram_dm_events
+WHERE at > {ts_literal(since)}::timestamptz
+  AND (
+    direction IN ('in', 'out')
+    OR (
+      direction = 'meta'
+      AND text NOT LIKE 'lock\\_%'
+      AND text NOT IN ('wait_start', 'lock_wait', 'lock_acquired', 'lock_released')
+    )
+  )
+ORDER BY at ASC, id ASC
+LIMIT 300;
+"""
+    env = os.environ.copy()
+    env["PGPASSWORD"] = PGPASSWORD
+    proc = subprocess.run(
+        [
+            "psql",
+            "-h",
+            PGHOST,
+            "-p",
+            PGPORT,
+            "-U",
+            PGUSER,
+            "-d",
+            PGDATABASE,
+            "-At",
+            "-F",
+            "\t",
+            "-c",
+            sql,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "tg dm sync failed")
+    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    rows: list[tuple[str, str, str, str]] = []
+    last_at = since
+    for ln in lines:
+        parts = ln.split("\t", 4)
+        if len(parts) < 5:
+            continue
+        at_s, kind, direction, vacancy, text = parts
+        last_at = at_s
+        body = _strip_html(text)
+        if not body:
+            continue
+        if direction == "out" and body in ("solve_request",):
+            body = "запрос капчи в сервис"
+        arrow = {"in": "←", "out": "→", "meta": "·"}.get(direction, "·")
+        vac = f" · hh.ru/vacancy/{vacancy}" if vacancy else ""
+        line = f"{arrow} {body}{vac}"
+        level = "info"
+        low = body.lower()
+        if direction == "meta" and ("fail" in low or "timeout" in low or "error" in low):
+            level = "error"
+        elif "skip" in low or low == "skip":
+            level = "warn"
+        source = {
+            "screening": "screening",
+            "captcha": "captcha",
+            "letter": "letter",
+            "cover_letter": "letter",
+            "apply_offer": "apply_offer",
+        }.get(kind, kind or "tg")
+        rows.append((ts_literal(at_s) + "::timestamptz", source, level, line[:1500]))
+    n = _insert_ops_rows(rows)
+    if last_at and lines:
+        cur["tg_dm_since"] = last_at
+        _ops_cursor_save(cur)
+    return n
+
+
+def sync_ops_log() -> int:
+    """Живой операционный лог для Grafana (schedule + TG + ops_events + busy + systemd)."""
+    ensure_ops_log_table()
+    n = 0
+    n += sync_ops_log_schedule()
+    n += sync_ops_log_telegram()
+    n += sync_ops_log_events()
+    n += sync_ops_log_busy()
+    n += sync_ops_log_units()
+    if n:
+        prune_ops_log()
+    return n
+
+
 def sync_once() -> int:
     global _last_stats_at
     rows = build_rows()
     upsert_rows(rows)
+    sync_ops_log()
     now = time.time()
     # Тяжёлые таблицы статистики — раз в 30 с (live job остаётся каждые 2 с).
     if now - _last_stats_at >= _STATS_EVERY_SEC:

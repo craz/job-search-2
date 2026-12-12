@@ -32,18 +32,26 @@ final class SyncResumeContext
 
         $meta = is_array($ctx['resume_content'] ?? null) ? $ctx['resume_content'] : [];
         $state = (string) ($meta['content_state'] ?? '');
-        if ($state === 'synced' && trim((string) ($meta['resume_version_id'] ?? '')) !== '') {
+        $syncedExternal = trim((string) ($meta['external_resume_id'] ?? ''));
+        $prefer = trim((string) ($preferResumeId ?? ''));
+        // Уже synced — ок, только если это то же резюме (или предпочтения нет).
+        // Иначе DevAI оценивает TPM-контекстом вакансии PHP/PM и т.п.
+        if (
+            $state === 'synced'
+            && trim((string) ($meta['resume_version_id'] ?? '')) !== ''
+            && ($prefer === '' || $syncedExternal === '' || $syncedExternal === $prefer)
+        ) {
             return [
                 'ok' => true,
                 'synced' => true,
                 'created' => false,
                 'message' => 'candidate-context already synced',
-                'external_resume_id' => (string) ($meta['external_resume_id'] ?? ''),
+                'external_resume_id' => $syncedExternal,
             ];
         }
 
         $link = is_array($ctx['hh_resume_link'] ?? null) ? $ctx['hh_resume_link'] : [];
-        $externalId = trim((string) ($preferResumeId ?: ($link['external_resume_id'] ?? ($meta['external_resume_id'] ?? ''))));
+        $externalId = trim((string) ($prefer !== '' ? $prefer : ($link['external_resume_id'] ?? $syncedExternal)));
         if ($externalId === '') {
             return [
                 'ok' => false,

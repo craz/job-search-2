@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace JobSearch\Infrastructure\Scoring;
 
+use JobSearch\Application\DevAi\WatchDevAiCodexQuota;
 use JobSearch\Application\Scoring\CommercialDutyExclusions;
 use JobSearch\Application\Scoring\CommercialPrimaryGuard;
 use JobSearch\Application\Scoring\DevAiVerdictParser;
@@ -18,9 +19,11 @@ use JobSearch\Domain\Scoring\ScoringApi;
 use JobSearch\Domain\Scoring\ScoringException;
 use JobSearch\Domain\Vacancy\HhBotWall;
 use JobSearch\Infrastructure\Cache\Cache;
-use JobSearch\Infrastructure\Cache\FileCache;
+use JobSearch\Infrastructure\Cache\CacheFactory;
 use JobSearch\Infrastructure\Config\Config;
 use JobSearch\Infrastructure\DevAi\CurlDevAiClient;
+use JobSearch\Infrastructure\DevAi\CurlDevAiQuotaClient;
+use JobSearch\Infrastructure\Telegram\TelegramDmClient;
 
 /**
  * Локальный scoring: pre-gate EXCLUDE → DevAI prompt → Core assessment
@@ -51,6 +54,7 @@ final class LocalDevAiScoring implements ScoringApi
         private readonly string $model,
         private readonly ?VacancyResumeOwnerStore $owners = null,
         private readonly ?Cache $cache = null,
+        private readonly ?WatchDevAiCodexQuota $codexWatch = null,
     ) {}
 
     public static function fromConfig(
@@ -58,10 +62,23 @@ final class LocalDevAiScoring implements ScoringApi
         CoreApi $core,
         string $projectRoot,
         ?DevAi $devAi = null,
+        ?VacancyResumeOwnerStore $owners = null,
+        ?Cache $cache = null,
     ): self {
         $profile = ScoringProfile::load($projectRoot);
         $model = trim((string) ($config->get('DEVAI_MODEL', 'devai/auto') ?? 'devai/auto'));
-        $cache = new FileCache(rtrim($projectRoot, '/') . '/data/cache');
+        $cache ??= CacheFactory::fromProjectRoot($projectRoot);
+        $dm = TelegramDmClient::fromConfig(
+            $config,
+            rtrim($projectRoot, '/') . '/data',
+            $core,
+        );
+        $codexWatch = WatchDevAiCodexQuota::fromConfig(
+            $config,
+            CurlDevAiQuotaClient::fromConfig($config),
+            $cache,
+            $dm,
+        );
 
         return new self(
             $core,
@@ -72,8 +89,9 @@ final class LocalDevAiScoring implements ScoringApi
             new CommercialPrimaryGuard(),
             new DevAiVerdictParser(),
             $model !== '' ? $model : 'devai/auto',
-            new VacancyResumeOwnerStore($cache),
+            $owners ?? new VacancyResumeOwnerStore($cache),
             $cache,
+            $codexWatch,
         );
     }
 
@@ -99,27 +117,34 @@ final class LocalDevAiScoring implements ScoringApi
         $alreadyScored = 0;
         $skipped = [];
         $results = [];
+        $total = count($ids);
+        $processed = 0;
+        $this->touchScoringWatch($total, 0);
 
         foreach ($ids as $vacancyId) {
             try {
                 if (!$force && $this->hasAssessment($vacancyId)) {
                     $alreadyScored++;
                     $results[] = ['vacancy_id' => $vacancyId, 'status' => 'already_scored'];
-                    continue;
+                } else {
+                    $outcome = $this->scoreOne($vacancyId, $force);
+                    $enqueued++;
+                    $results[] = [
+                        'vacancy_id' => $vacancyId,
+                        'status' => 'scored',
+                        'verdict' => $outcome['verdict'],
+                        'owner_resume_id' => $outcome['owner_resume_id'] ?? '',
+                    ];
+                    $this->bumpHomeUnscored();
                 }
-                $outcome = $this->scoreOne($vacancyId, $force);
-                $enqueued++;
-                $results[] = [
-                    'vacancy_id' => $vacancyId,
-                    'status' => 'scored',
-                    'verdict' => $outcome['verdict'],
-                    'owner_resume_id' => $outcome['owner_resume_id'] ?? '',
-                ];
             } catch (ScoringException $e) {
                 $failed++;
                 $skipped[] = ['vacancy_id' => $vacancyId, 'code' => 'score_failed', 'message' => $e->getMessage()];
                 $results[] = ['vacancy_id' => $vacancyId, 'status' => 'failed', 'error' => $e->getMessage()];
+                $this->codexWatch?->onScoringFailure($e->getMessage());
             }
+            $processed++;
+            $this->touchScoringWatch($total, $processed);
         }
 
         return [
@@ -206,6 +231,7 @@ final class LocalDevAiScoring implements ScoringApi
             $parsed = $this->commercialGuard->apply($parsed, $material);
             $parsed['owner_resume_id'] = trim((string) ($parsed['owner_resume_id'] ?? ''));
             $parsed['owner_reason'] = trim((string) ($parsed['owner_reason'] ?? ''));
+            $this->codexWatch?->markHealthy();
         } catch (DevAiException $e) {
             throw new ScoringException('DevAI: ' . $e->getMessage(), 0, $e);
         } catch (\Throwable $e) {
@@ -405,5 +431,68 @@ final class LocalDevAiScoring implements ScoringApi
         }
 
         return $list['total'] > 0 || $list['items'] !== [];
+    }
+
+    /** Live-прогресс для полоски UI (score_progress читает scoring_watch). */
+    private function touchScoringWatch(int $total, int $done): void
+    {
+        if ($this->cache === null) {
+            return;
+        }
+        try {
+            $entry = $this->cache->get('scoring_watch');
+            $payload = is_array($entry?->payload) ? $entry->payload : [];
+            $payload['total'] = max(0, $total);
+            $payload['done'] = max(0, $done);
+            $payload['at'] = time();
+            $this->cache->set('scoring_watch', $payload);
+        } catch (\Throwable) {
+            // полоска — best effort
+        }
+    }
+
+    /**
+     * Сразу уменьшить unscored в ui_home_summary у резюме из scoring_watch —
+     * иначе полоска стоит, пока весь bulk не закончится.
+     */
+    private function bumpHomeUnscored(): void
+    {
+        if ($this->cache === null) {
+            return;
+        }
+        try {
+            $watch = $this->cache->get('scoring_watch');
+            $resumeIds = is_array($watch?->payload['resume_ids'] ?? null)
+                ? $watch->payload['resume_ids']
+                : [];
+            if ($resumeIds === []) {
+                return;
+            }
+            $summary = $this->cache->get('ui_home_summary');
+            if ($summary === null || !is_array($summary->payload)) {
+                return;
+            }
+            $payload = $summary->payload;
+            $by = is_array($payload['vacancies_by_resume'] ?? null)
+                ? $payload['vacancies_by_resume']
+                : [];
+            $changed = false;
+            foreach ($resumeIds as $raw) {
+                $rid = trim((string) $raw);
+                if ($rid === '' || !isset($by[$rid]) || !is_array($by[$rid])) {
+                    continue;
+                }
+                $by[$rid]['unscored_count'] = max(0, (int) ($by[$rid]['unscored_count'] ?? 0) - 1);
+                $by[$rid]['scored_at'] = time();
+                $changed = true;
+            }
+            if (!$changed) {
+                return;
+            }
+            $payload['vacancies_by_resume'] = $by;
+            $this->cache->set('ui_home_summary', $payload);
+        } catch (\Throwable) {
+            // ignore
+        }
     }
 }

@@ -93,14 +93,17 @@ RETURNING 1
         f"""
 UPDATE vacancies v
 SET archived = true,
-    source_status = 'trash',
+    source_status = 'archived',
     source_status_reason = '{REASON}',
     source_status_checked_at = now(),
     updated_at = now()
 WHERE EXISTS (SELECT 1 FROM vacancy_trash t WHERE t.vacancy_id = v.id AND t.reason = '{REASON}')
-  AND coalesce(v.source_status, '') <> 'trash';
+  AND coalesce(v.source_status::text, '') <> 'archived';
 """
     )
+    # Core enum vacancy_source_status = active|archived|unknown.
+    # Значение 'trash' ломает GET /api/v1/applications (SQLAlchemy LookupError).
+    # Индекс «в корзине» — таблица vacancy_trash, не source_status.
 
     total = run_psql("SELECT count(*) FROM vacancy_trash")
     print(f"moved={n} trash_total={total}")

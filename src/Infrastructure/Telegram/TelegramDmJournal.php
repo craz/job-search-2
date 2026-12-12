@@ -7,7 +7,7 @@ use JobSearch\Domain\Core\CoreApi;
 use JobSearch\Domain\Core\CoreException;
 
 /**
- * Журнал TG DM: Core Postgres (основное) + локальный JSONL (fallback / offline).
+ * Журнал TG DM: Core Postgres (канон). JSONL — только если Core недоступен.
  */
 final class TelegramDmJournal
 {
@@ -46,27 +46,28 @@ final class TelegramDmJournal
             'pid' => $pid,
             'turn_id' => trim($turnId),
         ];
+        if ($this->core !== null) {
+            try {
+                $this->core->createTelegramDmEvent([
+                    'at' => $at,
+                    'direction' => $direction,
+                    'kind' => $kind,
+                    'vacancy_external_id' => trim($vacancyId),
+                    'resume_external_id' => trim($resumeId),
+                    'text' => $text,
+                    'meta_json' => $row['meta_json'],
+                    'pid' => $pid,
+                    'turn_id' => trim($turnId),
+                ]);
+
+                return;
+            } catch (CoreException $e) {
+                fwrite(STDERR, 'TG_DM_LOG Core fail → jsonl: ' . $e->getMessage() . "\n");
+            } catch (\Throwable $e) {
+                fwrite(STDERR, 'TG_DM_LOG Core fail → jsonl: ' . $e->getMessage() . "\n");
+            }
+        }
         $this->appendJsonl($row);
-        if ($this->core === null) {
-            return;
-        }
-        try {
-            $this->core->createTelegramDmEvent([
-                'at' => $at,
-                'direction' => $direction,
-                'kind' => $kind,
-                'vacancy_external_id' => trim($vacancyId),
-                'resume_external_id' => trim($resumeId),
-                'text' => $text,
-                'meta_json' => $row['meta_json'],
-                'pid' => $pid,
-                'turn_id' => trim($turnId),
-            ]);
-        } catch (CoreException $e) {
-            fwrite(STDERR, 'TG_DM_LOG Core fail: ' . $e->getMessage() . "\n");
-        } catch (\Throwable $e) {
-            fwrite(STDERR, 'TG_DM_LOG Core fail: ' . $e->getMessage() . "\n");
-        }
     }
 
     /**

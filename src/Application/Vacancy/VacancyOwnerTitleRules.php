@@ -31,7 +31,7 @@ final class VacancyOwnerTitleRules
         }
 
         $isDeliveryTitle = preg_match(
-            '/\bdelivery\b|delivery\s*manager|technical\s*project\s*manager|техническ\w*\s+project\s*manager|\btpm\b|sdm\b|менеджер\s+изменений|change\s*manager|потока?\s+поставк|head\s+of\s+delivery|release\s*manager|launch\s*manager/u',
+            '/\bdelivery\b|delivery\s*manager|technical\s*project\s*manager|technical\s*program\s*manager|техническ\w*\s+project\s*manager|\btpm\b|\btpgm\b|sdm\b|менеджер\s+изменений|change\s*manager|потока?\s+поставк|head\s+of\s+delivery|release\s*manager|launch\s*manager/u',
             $title,
         ) === 1;
         $isBitrixTitle = preg_match(
@@ -44,7 +44,7 @@ final class VacancyOwnerTitleRules
         ) === 1;
         // RU: «Проектный менеджер», «менеджер проектов», «директор проектов», PMO — не только EN project manager.
         $isPmTitle = preg_match(
-            '/project\s*manager|проектн\w*\s+менеджер|менеджер\s+(?:по\s+)?проект|руководитель\s+(?:it|ит)[-\s]?проект|менеджер\s+(?:it|ит)[-\s]?проект|руководитель\s+(?:портфеля\s+)?проектов|директор\s+проектов|администратор\s+проект|\bpmo\b|project\s*office|проектн\w*\s+офис|руководитель\s+проектн/u',
+            '/project\s*manager|проектн\w*\s+менеджер|менеджер\s+(?:по\s+)?проект|руководитель\s+(?:it|ит)[-\s]?проект|менеджер\s+(?:it|ит)[-\s]?проект|руководитель\s+(?:портфеля\s+)?проектов|директор\s+проектов|администратор\s+проект|\bpmo\b|project\s*office|проектн\w*\s+офис|руководитель\s+проектн|бизнес[-\s]?партн|business\s*partner|\bitbp\b/u',
             $title,
         ) === 1;
         // Scrum/HIT-резюме сняты: facilitation → ближайший TPM/Delivery.

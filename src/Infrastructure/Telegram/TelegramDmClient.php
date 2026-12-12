@@ -97,7 +97,8 @@ final class TelegramDmClient
         return $this->gate->withLock($kind, $run, $vacancyId, $resumeId, $turnId);
     }
 
-    public function sendMessage(string $text, bool $html = true): void
+    /** @return string|null telegram message_id при успехе */
+    public function sendMessage(string $text, bool $html = true): ?string
     {
         $params = [
             'chat_id' => $this->chatId,
@@ -107,8 +108,50 @@ final class TelegramDmClient
         if ($html) {
             $params['parse_mode'] = 'HTML';
         }
-        $this->api('sendMessage', $params);
+        $result = $this->api('sendMessage', $params);
         $this->log('out', $text, ['html' => $html, 'method' => 'sendMessage']);
+        if (is_array($result) && isset($result['message_id'])) {
+            return (string) $result['message_id'];
+        }
+
+        return null;
+    }
+
+    /**
+     * Меню «/» в Telegram: Bot API setMyCommands.
+     *
+     * @param list<array{command: string, description: string}> $commands
+     */
+    public function setMyCommands(array $commands): void
+    {
+        $clean = [];
+        foreach ($commands as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $cmd = strtolower(trim((string) ($row['command'] ?? '')));
+            $cmd = ltrim($cmd, '/');
+            $desc = trim((string) ($row['description'] ?? ''));
+            if ($cmd === '' || $desc === '') {
+                continue;
+            }
+            if (!preg_match('/^[a-z0-9_]{1,32}$/', $cmd)) {
+                continue;
+            }
+            $clean[] = [
+                'command' => $cmd,
+                'description' => mb_substr($desc, 0, 256),
+            ];
+        }
+        $json = json_encode($clean, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($json === false) {
+            throw new TelegramDmException('setMyCommands: JSON encode failed');
+        }
+        $this->api('setMyCommands', ['commands' => $json]);
+        $this->log('meta', 'setMyCommands', [
+            'method' => 'setMyCommands',
+            'n' => count($clean),
+        ]);
     }
 
     /**
@@ -219,8 +262,76 @@ final class TelegramDmClient
         foreach ($pending as $upd) {
             $max = max($max, (int) ($upd['update_id'] ?? 0));
         }
+        $next = $max + 1;
+        // Подтвердить, иначе те же update_id снова всплывут на следующем poll.
+        try {
+            $this->getUpdates($next, 0);
+        } catch (TelegramDmException) {
+        }
 
-        return $max + 1;
+        return $next;
+    }
+
+    /**
+     * Короткий non-block / short-poll текста из DM (для apply-offer / owner-команд).
+     *
+     * @param int $notBeforeUnix пропуск сообщений старше (TG message.date) — против stale go/no
+     *
+     * @return array{text: string|null, next_offset: int, message_at: int}
+     */
+    public function pollText(
+        ?int $fromOffset = null,
+        int $timeoutS = 0,
+        bool $allowCommands = false,
+        int $notBeforeUnix = 0,
+    ): array {
+        $timeoutS = max(0, min(25, $timeoutS));
+        $offset = $fromOffset !== null && $fromOffset > 0 ? $fromOffset : null;
+        try {
+            $updates = $this->getUpdates($offset, $timeoutS);
+        } catch (TelegramDmException) {
+            return ['text' => null, 'next_offset' => $fromOffset ?? 0, 'message_at' => 0];
+        }
+        $next = $fromOffset ?? 0;
+        foreach ($updates as $upd) {
+            $uid = $upd['update_id'] ?? null;
+            if ($uid !== null) {
+                $next = (int) $uid + 1;
+            }
+            $msg = $upd['message'] ?? $upd['edited_message'] ?? [];
+            if (!is_array($msg)) {
+                continue;
+            }
+            $chat = $msg['chat'] ?? [];
+            $chatId = (string) ($chat['id'] ?? '');
+            $text = trim((string) ($msg['text'] ?? ''));
+            if ($chatId !== $this->chatId || $text === '') {
+                continue;
+            }
+            // По умолчанию /команды пропускаем (капча/письмо). Owner-команды — allowCommands.
+            if (!$allowCommands && str_starts_with($text, '/')) {
+                continue;
+            }
+            $msgAt = (int) ($msg['date'] ?? 0);
+            if ($notBeforeUnix > 0 && $msgAt > 0 && $msgAt < $notBeforeUnix) {
+                $this->log('in', $text, [
+                    'method' => 'pollText',
+                    'stale' => true,
+                    'message_at' => $msgAt,
+                    'not_before' => $notBeforeUnix,
+                ]);
+                continue;
+            }
+            $this->log('in', $text, ['method' => 'pollText', 'message_at' => $msgAt]);
+
+            return ['text' => $text, 'next_offset' => $next, 'message_at' => $msgAt];
+        }
+
+        return [
+            'text' => null,
+            'next_offset' => $next > 0 ? $next : ($fromOffset ?? 0),
+            'message_at' => 0,
+        ];
     }
 
     /**

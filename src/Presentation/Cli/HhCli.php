@@ -5,7 +5,9 @@ namespace JobSearch\Presentation\Cli;
 
 use JobSearch\Domain\Browser\BrowserGateway;
 use JobSearch\Infrastructure\Browser\PlaywrightBrowserGateway;
-use JobSearch\Infrastructure\Cache\FileCache;
+use JobSearch\Application\Cache\MigrateFileCacheToPostgres;
+use JobSearch\Infrastructure\Cache\Cache;
+use JobSearch\Infrastructure\Cache\CacheFactory;
 use JobSearch\Infrastructure\Config\Config;
 use JobSearch\Presentation\Controller\CityController;
 use JobSearch\Application\Browser\ReadCity;
@@ -18,7 +20,9 @@ use JobSearch\Application\Account\GetCurrentUser;
 use JobSearch\Presentation\Controller\ResumesController;
 use JobSearch\Application\Resume\ListMine;
 use JobSearch\Presentation\Controller\ResumeTextsController;
+use JobSearch\Application\Resume\DownloadResumePdf;
 use JobSearch\Application\Resume\DownloadTexts;
+use JobSearch\Infrastructure\Resume\PgsqlResumePdfVersionStore;
 use JobSearch\Presentation\Controller\VacancyFetchController;
 use JobSearch\Application\Vacancy\AssignVacancyResume;
 use JobSearch\Application\Vacancy\BotWallRehydrateStore;
@@ -29,25 +33,41 @@ use JobSearch\Application\Vacancy\SuitableRunStatsStore;
 use JobSearch\Application\Vacancy\VacancyResumeOwnerStore;
 use JobSearch\Presentation\Controller\BotWallRehydrateController;
 use JobSearch\Infrastructure\DevAi\CurlDevAiClient;
+use JobSearch\Infrastructure\DevAi\CurlDevAiQuotaClient;
+use JobSearch\Application\DevAi\WatchDevAiCodexQuota;
 use JobSearch\Application\Vacancy\ScoreTen;
 use JobSearch\Application\Vacancy\SyncResumeContext;
 use JobSearch\Presentation\Controller\ApplyController;
 use JobSearch\Presentation\Controller\ApplyBatchController;
 use JobSearch\Application\JobApplication\ApplyToVacancy;
 use JobSearch\Application\JobApplication\ApplyConsiderBatch;
+use JobSearch\Application\JobApplication\ApplyConsiderAllResumes;
+use JobSearch\Application\JobApplication\ApplyOfferStore;
+use JobSearch\Application\JobApplication\CountConsiderAcrossResumes;
+use JobSearch\Application\JobApplication\TickApplyOffer;
+use JobSearch\Application\Telegram\BuildTelegramStatusReport;
+use JobSearch\Application\Telegram\EnsureTelegramBotCommands;
+use JobSearch\Application\Telegram\TelegramOwnerCommands;
 use JobSearch\Application\JobApplication\AppliedByVacancyStore;
 use JobSearch\Application\JobApplication\RetryFailedApplies;
 use JobSearch\Presentation\Controller\RetryErrorsController;
 use JobSearch\Application\Vacancy\AppliedHistoryForResume;
 use JobSearch\Application\Vacancy\AppliedVacancyIndex;
 use JobSearch\Application\Vacancy\ListForResume;
+use JobSearch\Application\Vacancy\VacancyTrashStore;
 use JobSearch\Application\Vacancy\VacancyPage;
 use JobSearch\Presentation\Controller\ChatController;
 use JobSearch\Application\Chat\ChatHistoryArchive;
+use JobSearch\Application\Chat\ChatInboundEventClassifier;
+use JobSearch\Application\Chat\ChatInboundEventStore;
+use JobSearch\Application\Chat\ChatInboundNotifier;
+use JobSearch\Application\Chat\ChatInboundNotifyPrefs;
+use JobSearch\Application\Chat\ChatInboundPrimaryStore;
 use JobSearch\Application\Chat\ChatRejectionArchive;
 use JobSearch\Application\Chat\LeaveOldChats;
 use JobSearch\Application\Chat\LeaveRejectionChats;
 use JobSearch\Application\Chat\ListChats;
+use JobSearch\Application\Chat\ProcessChatInboundEvents;
 use JobSearch\Application\Chat\SyncChatList;
 use JobSearch\Application\Company\CompanyExclusionStore;
 use JobSearch\Application\Company\CompanyRejectionIndex;
@@ -66,12 +86,20 @@ use JobSearch\Infrastructure\Applicant\CoverLetterFiller;
 use JobSearch\Infrastructure\Applicant\ScreeningFormFiller;
 use JobSearch\Infrastructure\Applicant\ServiceCaptchaSolver;
 use JobSearch\Infrastructure\Applicant\TelegramCaptchaSolver;
+use JobSearch\Infrastructure\Job\JobBusy;
 use JobSearch\Infrastructure\Telegram\TelegramDmClient;
 use JobSearch\Infrastructure\Telegram\TelegramDmJournal;
 use JobSearch\Domain\Core\CoreApi;
 use JobSearch\Infrastructure\Core\CurlCoreClient;
 use JobSearch\Domain\Scoring\ScoringApi;
 use JobSearch\Infrastructure\Scoring\LocalDevAiScoring;
+use JobSearch\Infrastructure\Scoring\LocalDevAiSideGigScoring;
+use JobSearch\Application\SideGig\FetchSideGigs;
+use JobSearch\Application\SideGig\ScoreSideGigs;
+use JobSearch\Application\SideGig\SideGigAssessmentStore;
+use JobSearch\Application\SideGig\SideGigOfferStore;
+use JobSearch\Application\SideGig\SideGigProfileCatalog;
+use JobSearch\Infrastructure\SideGig\HhSideGigSource;
 use JobSearch\Infrastructure\Config\Env;
 use JobSearch\Domain\Account\HhApi;
 use JobSearch\Infrastructure\Hh\HhClient;
@@ -83,8 +111,8 @@ use JobSearch\Presentation\View\JsonStdoutView;
 /**
  * Диспетчер команд CLI (`php bin/hh.php <command>`).
  *
- * Команды: me, login, city, set-city, resumes, resume-text,
- * refresh, job-set-city, vacancies, apply, apply-consider, chats,
+ * Команды: me, login, city, set-city, resumes, resume-text, resume-pdf,
+ * refresh, job-set-city, vacancies, vacancies-full, apply, apply-consider, chats,
  * leave-rejections, resume-views (см. help() / docblock bin/hh.php).
  */
 final class HhCli
@@ -108,9 +136,11 @@ final class HhCli
             'set-city' => $this->setCity($args[0] ?? ''),
             'resumes' => $this->resumes(),
             'resume-text' => $this->resumeText($args[0] ?? ''),
+            'resume-pdf' => $this->resumePdf($args[0] ?? ''),
             'refresh' => $this->refresh(),
             'job-set-city' => $this->jobSetCity($args[0] ?? ''),
-            'vacancies' => $this->vacancies($args[0] ?? ''),
+            'vacancies' => $this->vacanciesCommand($args, false),
+            'vacancies-full' => $this->vacanciesCommand($args, true),
             'assign-reconcile' => $this->assignReconcile($args[0] ?? ''),
             'apply' => $this->apply($args[0] ?? '', $args[1] ?? '', $args[2] ?? ''),
             'apply-consider' => $this->applyConsider(
@@ -118,6 +148,7 @@ final class HhCli
                 $args[1] ?? 'recent',
                 $args[2] ?? '0',
             ),
+            'apply-offer' => $this->applyOffer(),
             'apply-errors' => $this->applyErrors(),
             'rehydrate-bot-wall' => $this->rehydrateBotWall(),
             'chats' => $this->chats(),
@@ -129,6 +160,12 @@ final class HhCli
             'schedule-status' => $this->scheduleStatus(),
             'schedule-stop' => $this->scheduleStop(),
             'tg-log' => $this->tgLog($args[0] ?? '40'),
+            'tg-set-commands' => $this->tgSetCommands(),
+            'devai-quota-watch' => $this->devaiQuotaWatch(in_array('--force', $args, true)),
+            'cache-migrate' => $this->cacheMigrate(),
+            'score-ten' => $this->scoreTenCatchup($args[0] ?? ''),
+            'sidegigs-search' => $this->sidegigsSearch($args[0] ?? ''),
+            'sidegigs-score' => $this->sidegigsScore($args[0] ?? '20'),
             'help', '-h', '--help', '' => $this->help(),
             default => $this->unknown($command),
         };
@@ -145,22 +182,33 @@ Commands:
   city                       текущий город сессии
   set-city <Город>           сменить город (JSON)
   resumes                    список резюме
-  resume-text [resumeId]     тексты резюме в FileCache
+  resume-text [resumeId]     тексты резюме в PostgresCache
+  resume-pdf [resumeId]      PDF с hh.ru → журнал версий (Core Postgres BYTEA)
+  cache-migrate              data/cache/*.json (+ png) → js2_cache / js2_blobs
+  score-ten [resumeId]       догон DevAI (без Playwright; пусто = все резюме из кеша)
+  sidegigs-search [profileId] поиск подработок HH (PROJECT/PART+REMOTE); пусто = все профили
+  sidegigs-score [limit]     DevAI: без оценки + heuristic fallback → js2_cache
   refresh                    UI-job: account+city+resumes+texts
   job-set-city <Город>       UI-job: смена города
-  vacancies [resumeId]       UI-job: новые suitable → Core → DevAI сразу (не стоп по 10)
+  vacancies [shallow|full] [resumeId]
+                             UI-job: свежий хвост SERP (5 стр.) → Core → DevAI
+  vacancies-full [resumeId]  полный suitable SERP (сверка покрытия) + DevAI на новые
   assign-reconcile [rebuild] first→rules; rebuild — полная пересборка из Core
   apply <resumeId> <vacancyExternalId>
                              UI-job: отклик на HH через Playwright
   apply-consider <resumeId> [recent|all] [limit]
                              UI-job: отклики на «Смотрим» (limit=0 — все)
+  apply-offer                тик TG-оффера «Смотрим» ≥5 (schedule)
   apply-errors               UI-job: повторить открытые ошибки отклика
   rehydrate-bot-wall         UI-job: перекачать detail из очереди bot_wall_rehydrate
   tg-log [N]                 последние N событий TG DM (Core Postgres + jsonl fallback)
+  tg-set-commands            зарегистрировать меню /help /status у DM-бота
+  devai-quota-watch [--force]
+                             ручная проверка Codex (алерт как при падении scoring)
   chats                      UI-job: список чатов HH → Core Postgres
   leave-rejections           UI-job: покинуть на HH все чаты-отказы
   leave-old                  UI-job: покинуть на HH чаты старше 1 месяца
-  resume-views               UI-job: просмотры резюме HH → FileCache
+  resume-views               UI-job: просмотры резюме HH → PostgresCache
   schedule                   демон: задачи из config/schedule.json (чаты каждые 10 мин)
   schedule-once              один тик планировщика (для cron)
   schedule-status            JSON: running / last_run задач
@@ -189,7 +237,7 @@ TXT;
     private function applicantPages(?Config $config = null): ApplicantPages
     {
         $config ??= $this->config();
-        $cache = new FileCache($this->cacheDir());
+        $cache = $this->cache();
         $core = CurlCoreClient::fromConfig($config);
         // Один DM-клиент: общий flock + журнал Core/JSONL (letter/captcha/screening не гоняются).
         $dm = TelegramDmClient::fromConfig($config, $this->root . '/data', $core);
@@ -222,21 +270,51 @@ TXT;
         return $this->root . '/data/cache';
     }
 
+    private function cache(): Cache
+    {
+        return CacheFactory::fromProjectRoot($this->root);
+    }
+
+    /** P0: классификация входящих чатов → store + Telegram (ошибки не роняют sync). */
+    private function chatInboundProcessor(Cache $cache, ?TelegramDmClient $dm): ProcessChatInboundEvents
+    {
+        $rawPath = $this->root . '/data/chat_inbound_raw.jsonl';
+        $store = new ChatInboundEventStore(
+            $cache,
+            $this->root . '/data/chat_inbound_events.jsonl',
+            $rawPath,
+            $this->root . '/T02.9_resume_experiment/event_journal.jsonl',
+            $this->root . '/data/chat_inbound_tg.jsonl',
+        );
+        $primary = new ChatInboundPrimaryStore($cache, $rawPath);
+        $prefs = ChatInboundNotifyPrefs::fromFile($this->root . '/config/chat_inbound_notify.json');
+        $notifier = new ChatInboundNotifier($store, $prefs, $dm);
+
+        return new ProcessChatInboundEvents(
+            $this->applicantPages(),
+            new ChatInboundEventClassifier(),
+            $store,
+            $notifier,
+            $cache,
+            $primary,
+        );
+    }
+
     private function jobStatus(): JobStatus
     {
-        return new JobStatus($this->cacheDir() . '/job.status.json');
+        return JobStatus::fromProjectRoot($this->root);
     }
 
     private function scheduleWiring(): array
     {
-        $cache = new FileCache($this->cacheDir());
+        $cache = $this->cache();
         $store = new ScheduleStore($cache);
         $config = new ScheduleConfig($this->root . '/config/schedule.json');
         $runner = new RunScheduledTasks(
             $this->root,
             $config,
             $store,
-            $this->cacheDir() . '/job.status.json',
+            JobBusy::fromProjectRoot($this->root),
         );
 
         return [$config, $store, $runner];
@@ -417,7 +495,7 @@ TXT;
             $browser = PlaywrightBrowserGateway::fromConfig($config);
             $list = (new ResumesController(new ListMine($browser, $this->applicantPages())))->listMine($storage);
             if ($list->isOk()) {
-                (new FileCache($this->cacheDir()))->set('resumes', $list->toArray());
+                ($this->cache())->set('resumes', $list->toArray());
             }
         } catch (\Throwable $e) {
             fwrite(STDERR, $e->getMessage() . "\n");
@@ -442,7 +520,7 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
 
             $resumesEntry = $cache->get('resumes');
             $items = [];
@@ -501,6 +579,87 @@ TXT;
         return 0;
     }
 
+    private function resumePdf(string $onlyId): int
+    {
+        $onlyId = trim($onlyId);
+        $status = $this->jobStatus();
+        $status->write([
+            'state' => 'running',
+            'step' => 'resume_pdf',
+            'job' => 'resume_pdf',
+            'ok' => null,
+            'message' => 'Скачиваем PDF резюме с hh.ru…',
+            'pid' => getmypid(),
+        ]);
+
+        try {
+            $config = $this->config();
+            $storage = $this->storagePath($config);
+            $cache = $this->cache();
+            $resumesEntry = $cache->get('resumes');
+            $items = [];
+            if ($resumesEntry !== null && is_array($resumesEntry->payload)) {
+                $raw = $resumesEntry->payload['items'] ?? [];
+                if (is_array($raw)) {
+                    $items = $raw;
+                }
+            }
+            if ($items === []) {
+                throw new \RuntimeException('Нет списка резюме в кеше. Сначала: php bin/hh.php refresh');
+            }
+            if ($onlyId !== '') {
+                $items = array_values(array_filter(
+                    $items,
+                    static fn ($row): bool => is_array($row)
+                        && (($row['external_id'] ?? '') === $onlyId),
+                ));
+                if ($items === []) {
+                    throw new \RuntimeException("Резюме {$onlyId} не найдено в кеше.");
+                }
+            }
+
+            $store = PgsqlResumePdfVersionStore::fromProjectRoot($this->root);
+            $browser = PlaywrightBrowserGateway::fromConfig($config);
+            $results = (new DownloadResumePdf($browser, $this->applicantPages(), $store))
+                ->downloadMany($storage, $items);
+
+            $payload = [
+                'count' => count($results),
+                'created' => count(array_filter($results, static fn (array $r): bool => !empty($r['created']))),
+                'items' => array_map(
+                    static fn (array $r): array => array_merge(
+                        $r['version']->toArray(),
+                        ['created' => !empty($r['created'])],
+                    ),
+                    $results,
+                ),
+            ];
+            (new JsonStdoutView())->render($payload);
+            $status->write([
+                'state' => 'done',
+                'step' => 'resume_pdf',
+                'job' => 'resume_pdf',
+                'ok' => true,
+                'message' => 'PDF: ' . $payload['count'] . ' шт., новых версий: ' . $payload['created'],
+                'pid' => null,
+            ]);
+
+            return 0;
+        } catch (\Throwable $e) {
+            fwrite(STDERR, $e->getMessage() . "\n");
+            $status->write([
+                'state' => 'done',
+                'step' => 'resume_pdf',
+                'job' => 'resume_pdf',
+                'ok' => false,
+                'message' => $e->getMessage(),
+                'pid' => null,
+            ]);
+
+            return 1;
+        }
+    }
+
     private function refresh(): int
     {
         $status = $this->jobStatus();
@@ -515,7 +674,7 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
 
             $status->write([
                 'state' => 'running',
@@ -627,7 +786,7 @@ TXT;
             /** @var CoreApi $core */
             $core = CurlCoreClient::fromConfig($config);
             $store = new CoreChatStore($core);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $appliedResumes = new AppliedByVacancyStore($cache);
             $rejectionArchive = new ChatRejectionArchive($cache);
             $reconcileErrors = new ReconcileApplyErrorsFromChats(
@@ -635,6 +794,7 @@ TXT;
                 $appliedResumes,
                 $core,
             );
+            $dm = TelegramDmClient::fromConfig($config, $this->root . '/data', $core);
             $result = (new ChatController(
                 new ListChats($store, $appliedResumes),
                 new SyncChatList(
@@ -644,6 +804,7 @@ TXT;
                     $appliedResumes,
                     $rejectionArchive,
                     $reconcileErrors,
+                    $this->chatInboundProcessor($cache, $dm),
                 ),
             ))->sync($storage);
             $this->fillAppliedResumeTitles($appliedResumes, $cache);
@@ -693,7 +854,7 @@ TXT;
             $core = CurlCoreClient::fromConfig($config);
             $store = new CoreChatStore($core);
             $pages = $this->applicantPages();
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $rejectionArchive = new ChatRejectionArchive($cache);
             $sync = new SyncChatList(
                 $browser,
@@ -772,7 +933,7 @@ TXT;
             $core = CurlCoreClient::fromConfig($config);
             $store = new CoreChatStore($core);
             $pages = $this->applicantPages();
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $historyArchive = new ChatHistoryArchive($cache);
             $rejectionArchive = new ChatRejectionArchive($cache);
             $sync = new SyncChatList(
@@ -833,6 +994,163 @@ TXT;
         }
     }
 
+    /** Поиск подработок HH по профилю (или всем профилям). */
+    private function sidegigsSearch(string $profileId): int
+    {
+        $status = $this->jobStatus();
+        $status->write([
+            'state' => 'running',
+            'step' => 'sidegigs_search',
+            'ok' => null,
+            'message' => 'Ищем подработки на HH…',
+            'pid' => getmypid(),
+        ]);
+        try {
+            $config = $this->config();
+            $storage = $this->storagePath($config);
+            $cache = $this->cache();
+            $core = CurlCoreClient::fromConfig($config);
+            /** @var BrowserGateway $browser */
+            $browser = PlaywrightBrowserGateway::fromConfig($config);
+            $pages = $this->applicantPages($config);
+            $source = new HhSideGigSource($pages);
+            $catalog = SideGigProfileCatalog::load($this->root);
+            $fetch = new FetchSideGigs(
+                $browser,
+                $pages,
+                $source,
+                $core,
+                new SideGigOfferStore($cache),
+                $catalog,
+            );
+            $profileId = trim($profileId);
+            $ids = $profileId !== ''
+                ? [$profileId]
+                : array_map(static fn (array $p): string => $p['id'], $catalog->list());
+            $totals = ['found' => 0, 'ingested' => 0, 'reused' => 0, 'failed' => 0];
+            $messages = [];
+            foreach ($ids as $pid) {
+                $status->write([
+                    'state' => 'running',
+                    'step' => 'sidegigs_search',
+                    'ok' => null,
+                    'message' => 'Профиль ' . $pid . '…',
+                    'pid' => getmypid(),
+                ]);
+                $result = $fetch->fetch(
+                    $storage,
+                    $pid,
+                    static function (string $msg) use ($status): void {
+                        $status->write([
+                            'state' => 'running',
+                            'step' => 'sidegigs_search',
+                            'ok' => null,
+                            'message' => $msg,
+                            'pid' => getmypid(),
+                        ]);
+                    },
+                );
+                $totals['found'] += (int) ($result['found'] ?? 0);
+                $totals['ingested'] += (int) ($result['ingested'] ?? 0);
+                $totals['reused'] += (int) ($result['reused'] ?? 0);
+                $totals['failed'] += (int) ($result['failed'] ?? 0);
+                $messages[] = (string) ($result['message'] ?? '');
+            }
+            $summary = sprintf(
+                'Подработки: найдено %d, ingest %d, reuse %d, ошибок %d.',
+                $totals['found'],
+                $totals['ingested'],
+                $totals['reused'],
+                $totals['failed'],
+            );
+            $payload = [
+                'ok' => $totals['failed'] === 0 || ($totals['ingested'] + $totals['reused']) > 0,
+                'message' => $summary,
+                'totals' => $totals,
+                'details' => $messages,
+            ];
+            $status->write([
+                'state' => 'done',
+                'step' => 'done',
+                'ok' => !empty($payload['ok']),
+                'message' => $summary,
+                'pid' => getmypid(),
+            ]);
+            (new JsonStdoutView())->render($payload);
+
+            return !empty($payload['ok']) ? 0 : 4;
+        } catch (\Throwable $e) {
+            $status->write([
+                'state' => 'done',
+                'step' => 'error',
+                'ok' => false,
+                'message' => $e->getMessage(),
+                'pid' => getmypid(),
+            ]);
+            fwrite(STDERR, $e->getMessage() . "\n");
+
+            return 1;
+        }
+    }
+
+    /** Оценка подработок → js2_cache (не Core assessments). */
+    private function sidegigsScore(string $limitRaw): int
+    {
+        $limit = ctype_digit(trim($limitRaw)) ? (int) trim($limitRaw) : 20;
+        $status = $this->jobStatus();
+        $status->write([
+            'state' => 'running',
+            'step' => 'sidegigs_score',
+            'ok' => null,
+            'message' => 'Оцениваем подработки…',
+            'pid' => getmypid(),
+        ]);
+        try {
+            $config = $this->config();
+            $cache = $this->cache();
+            $scoring = LocalDevAiSideGigScoring::fromConfig($config, $this->root);
+            $uc = new ScoreSideGigs(
+                new SideGigOfferStore($cache),
+                new SideGigAssessmentStore($cache),
+                $scoring,
+            );
+            $result = $uc->scorePending(
+                $limit,
+                false,
+                static function (int $i, int $total, string $id) use ($status): void {
+                    $status->write([
+                        'state' => 'running',
+                        'step' => 'sidegigs_score',
+                        'ok' => null,
+                        'message' => sprintf('Оценка %d/%d · %s', $i, $total, $id),
+                        'pid' => getmypid(),
+                    ]);
+                },
+            );
+            $status->write([
+                'state' => 'done',
+                'step' => 'done',
+                'ok' => !empty($result['ok']),
+                'message' => (string) ($result['message'] ?? ''),
+                'pid' => getmypid(),
+            ]);
+            (new JsonStdoutView())->render($result);
+
+            return !empty($result['ok']) ? 0 : 4;
+        } catch (\Throwable $e) {
+            $status->write([
+                'state' => 'done',
+                'step' => 'error',
+                'ok' => false,
+                'message' => $e->getMessage(),
+                'pid' => getmypid(),
+            ]);
+            fwrite(STDERR, $e->getMessage() . "\n");
+
+            return 1;
+        }
+    }
+
     private function resumeViews(): int
     {
         $status = $this->jobStatus();
@@ -849,7 +1167,7 @@ TXT;
             $storage = $this->storagePath($config);
             /** @var BrowserGateway $browser */
             $browser = PlaywrightBrowserGateway::fromConfig($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $store = new ResumeViewsStore($cache);
 
             $resumesEntry = $cache->get('resumes');
@@ -932,7 +1250,7 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $appliedResumes = new AppliedByVacancyStore($cache);
             $resumeTitle = $this->resumeTitleFromCache($cache, $resumeId);
             if ($vacancyTitle === '' || $vacancyTitle === $vacancyExternalId) {
@@ -987,7 +1305,7 @@ TXT;
                 'pid' => getmypid(),
             ]);
             try {
-                $cache = new FileCache($this->cacheDir());
+                $cache = $this->cache();
                 $title = $vacancyTitle;
                 if ($title === '') {
                     try {
@@ -1009,6 +1327,85 @@ TXT;
 
             return 1;
         }
+    }
+
+    private function devaiQuotaWatch(bool $force = false): int
+    {
+        $config = $this->config();
+        $cache = $this->cache();
+        $core = CurlCoreClient::fromConfig($config);
+        $dm = TelegramDmClient::fromConfig($config, $this->root . '/data', $core);
+        $watch = WatchDevAiCodexQuota::fromConfig(
+            $config,
+            CurlDevAiQuotaClient::fromConfig($config),
+            $cache,
+            $dm,
+        );
+        $result = $watch->run($force);
+        (new JsonStdoutView())->render($result);
+
+        // warn/critical/blind — ненулевой exit, чтобы в schedule.log было видно.
+        return ($result['level'] ?? 'ok') === 'ok' ? 0 : 3;
+    }
+
+    private function applyOffer(): int
+    {
+        $config = $this->config();
+        $cache = $this->cache();
+        $core = CurlCoreClient::fromConfig($config);
+        $appliedResumes = new AppliedByVacancyStore($cache);
+        $ownerStore = new VacancyResumeOwnerStore($cache);
+        $assignOwner = new AssignVacancyResume($ownerStore, $core, $cache);
+        $errors = new AppErrorStore($cache);
+        $vacancyPage = new VacancyPage(
+            new ListForResume($core, new VacancyTrashStore($cache)),
+            new AppliedVacancyIndex($core, $appliedResumes),
+            new AppliedHistoryForResume($core, $appliedResumes),
+            new ResumeViewsStore($cache),
+            $ownerStore,
+            $assignOwner,
+            new CompanyRejectionIndex(new CoreChatStore($core), new ChatRejectionArchive($cache)),
+            new CompanyExclusionStore($cache),
+            $errors,
+            null,
+            $cache,
+        );
+        $countConsider = new CountConsiderAcrossResumes($vacancyPage, $cache);
+        /** @var BrowserGateway $browser */
+        $browser = PlaywrightBrowserGateway::fromConfig($config);
+        $applyAll = new ApplyConsiderAllResumes(
+            $browser,
+            $this->applicantPages(),
+            $vacancyPage,
+            $countConsider,
+            $appliedResumes,
+            $errors,
+        );
+        $dm = TelegramDmClient::fromConfig($config, $this->root . '/data', $core);
+        $offerStore = new ApplyOfferStore($cache);
+        $ownerCommands = new TelegramOwnerCommands(
+            new BuildTelegramStatusReport(
+                JobBusy::fromProjectRoot($this->root),
+                new ScheduleStore($cache),
+                $offerStore,
+                $countConsider,
+                $errors,
+            ),
+        );
+        (new EnsureTelegramBotCommands($cache))->ensure($dm);
+        $tick = new TickApplyOffer(
+            $offerStore,
+            $countConsider,
+            $applyAll,
+            $dm,
+            $this->storagePath($config),
+            JobBusy::fromProjectRoot($this->root),
+            $ownerCommands,
+        );
+        $result = $tick->tick();
+        (new JsonStdoutView())->render($result);
+
+        return !empty($result['ok']) ? 0 : 4;
     }
 
     private function applyConsider(string $resumeId, string $scope, string $limitRaw = '0'): int
@@ -1044,16 +1441,16 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $appliedResumes = new AppliedByVacancyStore($cache);
             $resumeTitle = $this->resumeTitleFromCache($cache, $resumeId);
             /** @var CoreApi $core */
             $core = CurlCoreClient::fromConfig($config);
             $ownerStore = new VacancyResumeOwnerStore($cache);
-            $assignOwner = new AssignVacancyResume($ownerStore, $core);
+            $assignOwner = new AssignVacancyResume($ownerStore, $core, $cache);
             // Тот же фильтр «Смотрим», что в UI: без отказов / исключений / ошибок apply.
             $vacancyPage = new VacancyPage(
-                new ListForResume($core),
+                new ListForResume($core, new VacancyTrashStore($cache)),
                 new AppliedVacancyIndex($core, $appliedResumes),
                 new AppliedHistoryForResume($core, $appliedResumes),
                 new ResumeViewsStore($cache),
@@ -1062,6 +1459,8 @@ TXT;
                 new CompanyRejectionIndex(new CoreChatStore($core), new ChatRejectionArchive($cache)),
                 new CompanyExclusionStore($cache),
                 new AppErrorStore($cache),
+                null,
+                $cache,
             );
             /** @var BrowserGateway $browser */
             $browser = PlaywrightBrowserGateway::fromConfig($config);
@@ -1134,7 +1533,7 @@ TXT;
             // Без vacancy_id «Повторить» бесполезен — только с последней известной вакансией.
             try {
                 if (isset($lastVacancyId) && trim((string) $lastVacancyId) !== '') {
-                    (new AppErrorStore(new FileCache($this->cacheDir())))->append([
+                    (new AppErrorStore($this->cache()))->append([
                         'source' => 'apply_consider',
                         'resume_id' => $resumeId,
                         'vacancy_id' => trim((string) $lastVacancyId),
@@ -1163,7 +1562,7 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             $appliedResumes = new AppliedByVacancyStore($cache);
             /** @var BrowserGateway $browser */
             $browser = PlaywrightBrowserGateway::fromConfig($config);
@@ -1231,7 +1630,7 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             /** @var BrowserGateway $browser */
             $browser = PlaywrightBrowserGateway::fromConfig($config);
             /** @var CoreApi $core */
@@ -1330,7 +1729,7 @@ TXT;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             /** @var BrowserGateway $browser */
             $browser = PlaywrightBrowserGateway::fromConfig($config);
             $result = (new SetCityController(new SwitchCity($browser, $this->applicantPages())))->switchTo($storage, $cityName);
@@ -1367,12 +1766,13 @@ TXT;
     {
         try {
             $config = $this->config();
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
             /** @var CoreApi $core */
             $core = CurlCoreClient::fromConfig($config);
             $assignOwner = new AssignVacancyResume(
                 new VacancyResumeOwnerStore($cache),
                 $core,
+                $cache,
             );
             $titlesById = [];
             $entry = $cache->get('resumes');
@@ -1426,23 +1826,56 @@ TXT;
         }
     }
 
-    private function vacancies(string $onlyResumeId): int
+    /**
+     * @param list<string> $args
+     */
+    private function vacanciesCommand(array $args, bool $forceFull): int
+    {
+        $mode = $forceFull ? 'full' : 'shallow';
+        $onlyResumeId = '';
+        foreach ($args as $raw) {
+            $t = trim((string) $raw);
+            if ($t === '') {
+                continue;
+            }
+            $low = strtolower($t);
+            if ($low === 'full' || $low === 'deep') {
+                $mode = 'full';
+                continue;
+            }
+            if ($low === 'shallow' || $low === 'quick') {
+                $mode = 'shallow';
+                continue;
+            }
+            $onlyResumeId = $t;
+        }
+
+        return $this->vacancies($onlyResumeId, $mode);
+    }
+
+    private function vacancies(string $onlyResumeId, string $mode = 'shallow'): int
     {
         $onlyResumeId = trim($onlyResumeId);
+        $fullCoverage = strtolower(trim($mode)) === 'full';
         $status = $this->jobStatus();
 
         $status->write([
             'state' => 'running',
             'step' => 'start',
             'ok' => null,
-            'message' => 'Старт скачивания вакансий…',
+            'message' => $fullCoverage
+                ? 'Старт полного suitable SERP…'
+                : 'Старт свежего хвоста suitable (shallow)…',
             'pid' => getmypid(),
+            'vacancies_mode' => $fullCoverage ? 'full' : 'shallow',
         ]);
 
+        $browser = null;
+        $ownerStore = null;
         try {
             $config = $this->config();
             $storage = $this->storagePath($config);
-            $cache = new FileCache($this->cacheDir());
+            $cache = $this->cache();
 
             if (!is_readable($storage)) {
                 $status->write([
@@ -1498,14 +1931,38 @@ TXT;
                 return 2;
             }
 
+            // VACANCIES_MAX_INGEST / VACANCIES_MAX_PAGES перекрывают дефолты режима.
+            $maxIngest = max(1, (int) (getenv('VACANCIES_MAX_INGEST') ?: FetchSuitable::DEFAULT_MAX_INGEST));
+            $defaultPages = $fullCoverage
+                ? FetchSuitable::DEFAULT_MAX_INGEST_PAGES
+                : FetchSuitable::SHALLOW_MAX_INGEST_PAGES;
+            $maxPages = max(1, (int) (getenv('VACANCIES_MAX_PAGES') ?: $defaultPages));
+
             $status->write([
                 'state' => 'running',
                 'step' => 'serp',
                 'ok' => null,
-                'message' => $onlyResumeId !== ''
-                    ? 'Качаю новые suitable для резюме…'
-                    : sprintf('Качаю новые suitable для %d резюме…', count($resumeList)),
+                'message' => $fullCoverage
+                    ? ($onlyResumeId !== ''
+                        ? sprintf('Полный SERP (ingest до %d / %d стр.)…', $maxIngest, $maxPages)
+                        : sprintf(
+                            'Полный SERP для %d резюме (ingest до %d / %d стр.)…',
+                            count($resumeList),
+                            $maxIngest,
+                            $maxPages,
+                        ))
+                    : ($onlyResumeId !== ''
+                        ? sprintf('Свежий хвост (до %d новых / %d стр.)…', $maxIngest, $maxPages)
+                        : sprintf(
+                            'Свежий хвост для %d резюме (до %d новых / %d стр.)…',
+                            count($resumeList),
+                            $maxIngest,
+                            $maxPages,
+                        )),
                 'pid' => getmypid(),
+                'max_ingest' => $maxIngest,
+                'max_pages' => $maxPages,
+                'vacancies_mode' => $fullCoverage ? 'full' : 'shallow',
             ]);
 
             /** @var BrowserGateway $browser */
@@ -1513,7 +1970,9 @@ TXT;
             /** @var CoreApi $core */
             $core = CurlCoreClient::fromConfig($config);
             $ownerStore = new VacancyResumeOwnerStore($cache);
-            $assignOwner = new AssignVacancyResume($ownerStore, $core);
+            // Один ownerStore + defer: ingest/score/reconcile без O(n²) PG JSONB.
+            $ownerStore->beginDefer();
+            $assignOwner = new AssignVacancyResume($ownerStore, $core, $cache);
 
             $allTitles = [];
             foreach ($resumeItems as $row) {
@@ -1528,12 +1987,12 @@ TXT;
             }
 
             /** @var ScoringApi $scoring */
-            $scoring = LocalDevAiScoring::fromConfig($config, $core, $this->root);
+            $scoring = LocalDevAiScoring::fromConfig($config, $core, $this->root, null, $ownerStore, $cache);
             $scoreTen = new ScoreTen(
                 $core,
                 $scoring,
                 new SyncResumeContext($core, $cache),
-                new VacancyResumeOwnerStore($cache),
+                $ownerStore,
             );
             $listForResume = new ListForResume($core);
 
@@ -1559,7 +2018,7 @@ TXT;
                 $storage,
                 $resumeList,
                 FetchSuitable::DEFAULT_TARGET_CONSIDER,
-                static function (int $index, int $total, string $label, array $meta) use ($status): void {
+                static function (int $index, int $total, string $label, array $meta) use ($status, $fullCoverage): void {
                     $phase = (string) ($meta['phase'] ?? 'start');
                     $consider = (int) ($meta['consider'] ?? 0);
                     $target = (int) ($meta['target_consider'] ?? FetchSuitable::DEFAULT_TARGET_CONSIDER);
@@ -1593,6 +2052,7 @@ TXT;
                         'consider' => $consider,
                         'target_consider' => $target,
                         'ingested' => $ingestedNow,
+                        'vacancies_mode' => $fullCoverage ? 'full' : 'shallow',
                     ]);
                 },
                 static fn (string $resumeId): int => $listForResume->countConsiderRecent($resumeId),
@@ -1613,38 +2073,14 @@ TXT;
 
                     return (bool) ($scored['is_consider'] ?? false);
                 },
+                $maxIngest,
+                $maxPages,
+                $fullCoverage,
             );
 
             $ingested = (int) $result['ingested'];
             $failed = (int) $result['failed'];
             $scoredInline = (int) ($result['scored'] ?? 0);
-
-            $status->write([
-                'state' => 'running',
-                'step' => 'owners',
-                'ok' => null,
-                'message' => 'Разбираю пересечения вакансий между резюме…',
-                'pid' => getmypid(),
-                'ingested' => $ingested,
-                'failed' => $failed,
-                'enqueued' => $enqueuedTotal,
-            ]);
-            // Все резюме из кеша (не только скачанные в этом run) — для DevAI candidates.
-            $titlesById = [];
-            foreach ($resumeItems as $row) {
-                if (!is_array($row)) {
-                    continue;
-                }
-                $id = isset($row['external_id']) ? trim((string) $row['external_id']) : '';
-                if ($id === '') {
-                    continue;
-                }
-                $titlesById[$id] = isset($row['title']) ? (string) $row['title'] : '';
-            }
-            foreach ($resumeList as $row) {
-                $titlesById[$row['external_id']] = (string) ($row['title'] ?? $titlesById[$row['external_id']] ?? '');
-            }
-            $assignOwner->reconcileMultiPeers($titlesById);
 
             $considerParts = [];
             $resumeBatches = is_array($result['resumes'] ?? null) ? $result['resumes'] : [];
@@ -1689,6 +2125,43 @@ TXT;
                 ]);
             }
 
+            // Гасим Playwright node ДО reconcile — иначе Chrome висит час+ и мешает apply.
+            $browser->close();
+            $browser = null;
+
+            // Playwright уже не нужен: освобождаем слот ДО owner-reconcile,
+            // иначе pending TG-go ждёт, пока peer/owner держит busy.
+            $status->write([
+                'state' => 'idle',
+                'step' => 'owners',
+                'ok' => null,
+                'message' => $message . ' Owner reconcile без слота Playwright…',
+                'pid' => null,
+                'ingested' => $ingested,
+                'failed' => $failed,
+                'enqueued' => $enqueuedTotal,
+                'scored' => $scoredInline,
+            ]);
+
+            // Все резюме из кеша (не только скачанные в этом run) — для DevAI candidates.
+            $titlesById = [];
+            foreach ($resumeItems as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $id = isset($row['external_id']) ? trim((string) $row['external_id']) : '';
+                if ($id === '') {
+                    continue;
+                }
+                $titlesById[$id] = isset($row['title']) ? (string) $row['title'] : '';
+            }
+            foreach ($resumeList as $row) {
+                $titlesById[$row['external_id']] = (string) ($row['title'] ?? $titlesById[$row['external_id']] ?? '');
+            }
+            // Иначе 90с-кэш peers без только что записанных discovery → owner не ставится.
+            $assignOwner->invalidatePeerIndexCache();
+            $assignOwner->reconcileMultiPeers($titlesById);
+
             $status->write([
                 'state' => 'done',
                 'step' => 'done',
@@ -1704,20 +2177,231 @@ TXT;
 
             return $ingested > 0 || $failed === 0 ? 0 : 1;
         } catch (\Throwable $e) {
+            $msg = $e->getMessage();
+            $loginRequired = str_contains($msg, 'login_required');
             $status->write([
                 'state' => 'done',
-                'step' => 'error',
+                'step' => $loginRequired ? 'login_required' : 'error',
                 'ok' => false,
-                'message' => $e->getMessage(),
+                'message' => $loginRequired
+                    ? 'Нет сессии HH. php bin/hh.php login — без логина suitable не качаем.'
+                    : $msg,
                 'pid' => getmypid(),
             ]);
-            fwrite(STDERR, $e->getMessage() . "\n");
+            fwrite(STDERR, ($loginRequired
+                ? 'login_required: нужна сессия (php bin/hh.php login)'
+                : $msg) . "\n");
+
+            return $loginRequired ? 2 : 1;
+        } finally {
+            if ($browser !== null) {
+                try {
+                    $browser->close();
+                } catch (\Throwable) {
+                }
+            }
+            $ownerStore?->commitDefer();
+        }
+    }
+
+    /** Перенос data/cache → Core Postgres (js2_cache / js2_blobs). */
+    private function cacheMigrate(): int
+    {
+        $result = MigrateFileCacheToPostgres::fromProjectRoot($this->root)->run();
+        (new JsonStdoutView())->render($result);
+        $errors = $result['errors'] ?? [];
+
+        return $errors === [] ? 0 : 4;
+    }
+
+    /**
+     * Догон DevAI в фоне (не держит php -S / JobBusy Playwright-слот).
+     * Без resumeId — все резюме из кеша resumes.
+     */
+    private function scoreTenCatchup(string $resumeId): int
+    {
+        $config = $this->config();
+        $cache = $this->cache();
+        /** @var CoreApi $core */
+        $core = CurlCoreClient::fromConfig($config);
+        /** @var ScoringApi $scoring */
+        $scoring = LocalDevAiScoring::fromConfig($config, $core, $this->root);
+        $list = new ListForResume($core);
+        $scoreTen = new ScoreTen(
+            $core,
+            $scoring,
+            new SyncResumeContext($core, $cache),
+            new VacancyResumeOwnerStore($cache),
+            $list,
+        );
+
+        $resumeId = trim($resumeId);
+        if ($resumeId !== '') {
+            $cache->set('scoring_watch', [
+                'resume_ids' => [$resumeId],
+                'enqueued' => 0,
+                'total' => 0,
+                'done' => 0,
+                'at' => time(),
+            ]);
+            $result = $scoreTen->forResume($resumeId, 40);
+            $cache->set('scoring_watch', [
+                'resume_ids' => [$resumeId],
+                'enqueued' => (int) ($result['enqueued'] ?? 0),
+                'total' => (int) ($result['enqueued'] ?? 0),
+                'done' => (int) ($result['enqueued'] ?? 0),
+                'at' => time(),
+            ]);
+            $this->refreshHomeSummaryBatch($cache, $list, [$resumeId]);
+            (new JsonStdoutView())->render($result);
+
+            return !empty($result['ok']) ? 0 : 4;
+        }
+
+        $resumeIds = [];
+        $resumesEntry = $cache->get('resumes');
+        $resumesPayload = $resumesEntry !== null && is_array($resumesEntry->payload)
+            ? $resumesEntry->payload
+            : [];
+        $resumeItems = is_array($resumesPayload['items'] ?? null)
+            ? $resumesPayload['items']
+            : [];
+        foreach ($resumeItems as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $rid = trim((string) ($row['external_id'] ?? $row['id'] ?? $row['resume_id'] ?? ''));
+            if ($rid !== '') {
+                $resumeIds[] = $rid;
+            }
+        }
+        if ($resumeIds === []) {
+            (new JsonStdoutView())->render([
+                'ok' => false,
+                'enqueued' => 0,
+                'message' => 'Нет резюме в кеше — сначала «Обновить» / load.',
+            ]);
 
             return 1;
+        }
+
+        fwrite(STDERR, 'score-ten: догон ' . count($resumeIds) . " резюме…\n");
+        // По одному резюме: scoring_watch.live привязан к текущему id, полоска двигается.
+        $totalEnqueued = 0;
+        $ids = [];
+        $byResume = [];
+        $ok = true;
+        $parts = [];
+        foreach ($resumeIds as $rid) {
+            $cache->set('scoring_watch', [
+                'resume_ids' => [$rid],
+                'enqueued' => 0,
+                'total' => 0,
+                'done' => 0,
+                'at' => time(),
+            ]);
+            fwrite(STDERR, 'score-ten: ' . substr($rid, 0, 8) . "…\n");
+            $one = $scoreTen->forResume($rid, 40);
+            $n = (int) ($one['enqueued'] ?? 0);
+            $byResume[$rid] = $n;
+            $totalEnqueued += $n;
+            foreach ($one['vacancy_ids'] ?? [] as $vid) {
+                $vid = trim((string) $vid);
+                if ($vid !== '') {
+                    $ids[] = $vid;
+                }
+            }
+            if (empty($one['ok'])) {
+                $ok = false;
+                $msg = trim((string) ($one['message'] ?? ''));
+                if ($msg !== '') {
+                    $parts[] = $msg;
+                }
+            }
+            $this->refreshHomeSummaryBatch($cache, $list, [$rid]);
+        }
+        $result = [
+            'ok' => $ok || $totalEnqueued > 0,
+            'enqueued' => $totalEnqueued,
+            'message' => $totalEnqueued > 0
+                ? ('Оценил оставшиеся через DevAI: ' . $totalEnqueued . '.')
+                : ($parts !== [] ? implode(' ', $parts) : 'Неоценённых не осталось — догонять нечего.'),
+            'vacancy_ids' => array_values(array_unique($ids)),
+            'by_resume' => $byResume,
+        ];
+        $cache->set('scoring_watch', [
+            'resume_ids' => $resumeIds,
+            'enqueued' => $totalEnqueued,
+            'total' => $totalEnqueued,
+            'done' => $totalEnqueued,
+            'at' => time(),
+        ]);
+        (new JsonStdoutView())->render($result);
+        fwrite(STDERR, 'score-ten: enqueued=' . $totalEnqueued . "\n");
+
+        return !empty($result['ok']) ? 0 : 4;
+    }
+
+    /**
+     * Пересчитать unscored/skip/consider в ui_home_summary после догона —
+     * иначе главная врёт «Оценить N» при уже закрытой пачке.
+     *
+     * @param list<string> $resumeIds
+     */
+    private function refreshHomeSummaryBatch(
+        Cache $cache,
+        ListForResume $list,
+        array $resumeIds,
+    ): void {
+        try {
+            $summary = $cache->get('ui_home_summary');
+            $payload = $summary !== null && is_array($summary->payload) ? $summary->payload : [];
+            $by = is_array($payload['vacancies_by_resume'] ?? null)
+                ? $payload['vacancies_by_resume']
+                : [];
+            foreach ($resumeIds as $rid) {
+                $rid = trim((string) $rid);
+                if ($rid === '') {
+                    continue;
+                }
+                $stats = $list->summarizeRecentBatch($rid);
+                $prev = is_array($by[$rid] ?? null) ? $by[$rid] : [];
+                $by[$rid] = array_merge($prev, [
+                    'count' => $stats['seen'],
+                    'unscored_count' => $stats['unscored'],
+                    'skip_count' => $stats['skip'],
+                    'consider_count' => $stats['consider'],
+                    'scored_at' => time(),
+                ]);
+            }
+            $payload['vacancies_by_resume'] = $by;
+            $cache->set('ui_home_summary', $payload);
+        } catch (\Throwable $e) {
+            fwrite(STDERR, 'score-ten: refresh ui_home_summary: ' . $e->getMessage() . "\n");
         }
     }
 
     /** Последние события TG DM из Core (fallback: data/telegram_dm.jsonl). */
+    private function tgSetCommands(): int
+    {
+        $config = $this->config();
+        $cache = $this->cache();
+        $dm = TelegramDmClient::fromConfig($config, $this->root . '/data', CurlCoreClient::fromConfig($config));
+        if ($dm === null) {
+            fwrite(STDERR, "TELEGRAM_DM_* не настроен.\n");
+
+            return 1;
+        }
+        $ok = (new EnsureTelegramBotCommands($cache))->ensure($dm, true);
+        (new JsonStdoutView())->render([
+            'ok' => $ok,
+            'commands' => TelegramOwnerCommands::botMenuCommands(),
+            'message' => $ok ? 'setMyCommands ok — меню «/» обновлено.' : 'setMyCommands не удался.',
+        ]);
+
+        return $ok ? 0 : 4;
+    }
+
     private function tgLog(string $limitRaw): int
     {
         $limit = ctype_digit(trim($limitRaw)) ? (int) $limitRaw : 40;
@@ -1764,7 +2448,7 @@ TXT;
      *
      * @param array<string, mixed> $result
      */
-    private function resolveApplyConsiderErrors(FileCache $cache, string $resumeId, array $result): void
+    private function resolveApplyConsiderErrors(Cache $cache, string $resumeId, array $result): void
     {
         $ids = is_array($result['succeeded_ids'] ?? null) ? $result['succeeded_ids'] : [];
         if ($ids === []) {
@@ -1784,7 +2468,7 @@ TXT;
      *
      * @param array<string, mixed> $result
      */
-    private function resolveApplyConsiderSkips(FileCache $cache, string $resumeId, array $result): void
+    private function resolveApplyConsiderSkips(Cache $cache, string $resumeId, array $result): void
     {
         $ids = is_array($result['skipped_ids'] ?? null) ? $result['skipped_ids'] : [];
         $notes = is_array($result['skipped_apply_notes'] ?? null) ? $result['skipped_apply_notes'] : [];
@@ -1808,7 +2492,7 @@ TXT;
      * @param array<string, mixed> $result
      */
     private function recordApplyConsiderErrors(
-        FileCache $cache,
+        Cache $cache,
         string $resumeId,
         string $resumeTitle,
         array $result,
@@ -1851,7 +2535,7 @@ TXT;
         (new AppErrorStore($cache))->appendMany($rows);
     }
 
-    private function resumeTitleFromCache(FileCache $cache, string $resumeId): string
+    private function resumeTitleFromCache(Cache $cache, string $resumeId): string
     {
         $resumeId = trim($resumeId);
         if ($resumeId === '') {
@@ -1909,7 +2593,7 @@ TXT;
         return '';
     }
 
-    private function fillAppliedResumeTitles(AppliedByVacancyStore $store, FileCache $cache): void
+    private function fillAppliedResumeTitles(AppliedByVacancyStore $store, Cache $cache): void
     {
         $entry = $cache->get('resumes');
         if ($entry === null || !is_array($entry->payload)) {

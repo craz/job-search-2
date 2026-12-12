@@ -14,7 +14,7 @@
     "hh:cache:vacancies": "php bin/hh.php vacancies",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "vite build",
-    "ui:php-backend": "php -S 127.0.0.1:18789 -t public",
+    "ui:php-backend": "node scripts/ui_php_pool.mjs",
     "ui:proxy": "node scripts/ui_dev_server.mjs",
     "ui:watch": "vite build --watch",
     "ui:hmr": "concurrently -k -n php,proxy,vite -c blue,magenta,green \"npm run ui:php-backend\" \"npm run ui:proxy\" \"vite\"",

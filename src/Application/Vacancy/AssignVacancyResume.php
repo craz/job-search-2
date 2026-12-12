@@ -5,6 +5,7 @@ namespace JobSearch\Application\Vacancy;
 
 use JobSearch\Domain\Core\CoreApi;
 use JobSearch\Domain\Core\CoreException;
+use JobSearch\Infrastructure\Cache\Cache;
 
 /**
  * Provisional owner при ingest: title-rules или first suitable.
@@ -12,9 +13,13 @@ use JobSearch\Domain\Core\CoreException;
  */
 final class AssignVacancyResume
 {
+    public const PEER_INDEX_CACHE_KEY = 'peer_index_rich';
+    private const PEER_INDEX_TTL_SEC = 90;
+
     public function __construct(
         private readonly VacancyResumeOwnerStore $store,
         private readonly ?CoreApi $core = null,
+        private readonly ?Cache $cache = null,
     ) {}
 
     /**
@@ -286,6 +291,39 @@ final class AssignVacancyResume
      */
     public function peerIndexRichFromCore(): array
     {
+        if ($this->cache !== null) {
+            $entry = $this->cache->get(self::PEER_INDEX_CACHE_KEY);
+            if (
+                $entry !== null
+                && is_array($entry->payload)
+                && (time() - $entry->savedAt) < self::PEER_INDEX_TTL_SEC
+            ) {
+                /** @var array<string, array{peers: list<string>, earliest_resume_id: string, core_id: string}> $cached */
+                $cached = $entry->payload;
+
+                return $cached;
+            }
+        }
+
+        $built = $this->buildPeerIndexRichFromCore();
+        if ($this->cache !== null && $built !== []) {
+            $this->cache->set(self::PEER_INDEX_CACHE_KEY, $built);
+        }
+
+        return $built;
+    }
+
+    /** Сброс кэша peers после suitable-run — иначе reconcile не видит свежие discovery. */
+    public function invalidatePeerIndexCache(): void
+    {
+        $this->cache?->delete(self::PEER_INDEX_CACHE_KEY);
+    }
+
+    /**
+     * @return array<string, array{peers: list<string>, earliest_resume_id: string, core_id: string}>
+     */
+    private function buildPeerIndexRichFromCore(): array
+    {
         if ($this->core === null) {
             return [];
         }
@@ -544,81 +582,89 @@ final class AssignVacancyResume
     public function reconcileMultiPeers(array $resumeTitles, bool $forceBlindDevAi = false): int
     {
         unset($forceBlindDevAi); // legacy arg; DevAI-assign убран — score финалит owner.
-        $done = $this->reconcileStaleFirst($resumeTitles);
+        // Один all()+пачка put в memo, один cache->set в конце — иначе PG JSONB O(n²).
+        $this->store->beginDefer();
+        try {
+            $done = $this->reconcileStaleFirst($resumeTitles);
 
-        $rich = $this->peerIndexRichFromCore();
-        $metaByExt = $this->vacancyMetaFromAssessments();
-        foreach ($rich as $extKey => $meta) {
-            $ext = trim((string) $extKey);
-            if ($ext === '') {
-                continue;
-            }
-            $peers = [];
-            foreach (is_array($meta['peers'] ?? null) ? $meta['peers'] : [] as $p) {
-                $p = trim((string) $p);
-                if ($p !== '') {
-                    $peers[] = $p;
+            $rich = $this->peerIndexRichFromCore();
+            $metaByExt = $this->vacancyMetaFromAssessments();
+            // Прогрев memo один раз — дальше get/put только RAM.
+            $this->store->all();
+            foreach ($rich as $extKey => $meta) {
+                $ext = trim((string) $extKey);
+                if ($ext === '') {
+                    continue;
                 }
-            }
-            $peers = $this->filterToKnownResumes($peers, $resumeTitles);
-            if (count($peers) < 2) {
-                if (count($peers) === 1 && $this->store->get($ext) === null) {
-                    $fromAsm = $metaByExt[$ext] ?? null;
-                    $this->assign(
-                        $ext,
-                        $peers,
-                        [
-                            'title' => is_array($fromAsm) ? (string) ($fromAsm['title'] ?? '') : '',
-                            'company_name' => is_array($fromAsm) ? (string) ($fromAsm['company_name'] ?? '') : '',
-                            'url' => 'https://hh.ru/vacancy/' . rawurlencode($ext),
-                            'description' => '',
-                            'core_id' => trim((string) ($meta['core_id'] ?? '')),
-                        ],
-                        $resumeTitles,
-                    );
+                $peers = [];
+                foreach (is_array($meta['peers'] ?? null) ? $meta['peers'] : [] as $p) {
+                    $p = trim((string) $p);
+                    if ($p !== '') {
+                        $peers[] = $p;
+                    }
+                }
+                $peers = $this->filterToKnownResumes($peers, $resumeTitles);
+                if (count($peers) < 2) {
+                    if (count($peers) === 1 && $this->store->get($ext) === null) {
+                        $fromAsm = $metaByExt[$ext] ?? null;
+                        $this->assign(
+                            $ext,
+                            $peers,
+                            [
+                                'title' => is_array($fromAsm) ? (string) ($fromAsm['title'] ?? '') : '',
+                                'company_name' => is_array($fromAsm) ? (string) ($fromAsm['company_name'] ?? '') : '',
+                                'url' => 'https://hh.ru/vacancy/' . rawurlencode($ext),
+                                'description' => '',
+                                'core_id' => trim((string) ($meta['core_id'] ?? '')),
+                            ],
+                            $resumeTitles,
+                        );
+                        $done++;
+                    }
+                    continue;
+                }
+                $before = $this->store->get($ext);
+                // score/manual/rules/legacy-devai при тех же candidates — не гоняем provisional.
+                if (is_array($before) && in_array((string) ($before['source'] ?? ''), ['rules', 'devai', 'manual', 'score'], true)) {
+                    $prev = $before['candidates'] ?? [];
+                    sort($prev);
+                    $cand = $this->candidateResumeIds($peers, $resumeTitles);
+                    sort($cand);
+                    if ($prev === $cand) {
+                        continue;
+                    }
+                    if (in_array((string) ($before['source'] ?? ''), ['manual', 'score'], true)) {
+                        continue;
+                    }
+                }
+                $fromAsm = $metaByExt[$ext] ?? null;
+                $this->assign(
+                    $ext,
+                    $peers,
+                    [
+                        'title' => is_array($fromAsm) ? (string) ($fromAsm['title'] ?? '') : '',
+                        'company_name' => is_array($fromAsm) ? (string) ($fromAsm['company_name'] ?? '') : '',
+                        'url' => 'https://hh.ru/vacancy/' . rawurlencode($ext),
+                        'description' => '',
+                        'core_id' => trim((string) (($meta['core_id'] ?? '') !== ''
+                            ? $meta['core_id']
+                            : (is_array($fromAsm) ? ($fromAsm['core_id'] ?? '') : ''))),
+                    ],
+                    $resumeTitles,
+                );
+                $after = $this->store->get($ext);
+                if ($before === null || ($after !== null && (
+                    ($after['resume_id'] ?? '') !== ($before['resume_id'] ?? '')
+                    || ($after['source'] ?? '') !== ($before['source'] ?? '')
+                ))) {
                     $done++;
                 }
-                continue;
             }
-            $before = $this->store->get($ext);
-            // score/manual/rules/legacy-devai при тех же candidates — не гоняем provisional.
-            if (is_array($before) && in_array((string) ($before['source'] ?? ''), ['rules', 'devai', 'manual', 'score'], true)) {
-                $prev = $before['candidates'] ?? [];
-                sort($prev);
-                $cand = $this->candidateResumeIds($peers, $resumeTitles);
-                sort($cand);
-                if ($prev === $cand) {
-                    continue;
-                }
-                if (in_array((string) ($before['source'] ?? ''), ['manual', 'score'], true)) {
-                    continue;
-                }
-            }
-            $fromAsm = $metaByExt[$ext] ?? null;
-            $this->assign(
-                $ext,
-                $peers,
-                [
-                    'title' => is_array($fromAsm) ? (string) ($fromAsm['title'] ?? '') : '',
-                    'company_name' => is_array($fromAsm) ? (string) ($fromAsm['company_name'] ?? '') : '',
-                    'url' => 'https://hh.ru/vacancy/' . rawurlencode($ext),
-                    'description' => '',
-                    'core_id' => trim((string) (($meta['core_id'] ?? '') !== ''
-                        ? $meta['core_id']
-                        : (is_array($fromAsm) ? ($fromAsm['core_id'] ?? '') : ''))),
-                ],
-                $resumeTitles,
-            );
-            $after = $this->store->get($ext);
-            if ($before === null || ($after !== null && (
-                ($after['resume_id'] ?? '') !== ($before['resume_id'] ?? '')
-                || ($after['source'] ?? '') !== ($before['source'] ?? '')
-            ))) {
-                $done++;
-            }
-        }
 
-        return $done;
+            return $done;
+        } finally {
+            $this->store->commitDefer();
+        }
     }
 
     /**

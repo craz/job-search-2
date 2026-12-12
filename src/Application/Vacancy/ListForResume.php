@@ -25,7 +25,16 @@ final class ListForResume
      */
     public const HISTORY_SINCE = '2026-10-28';
 
-    public function __construct(private readonly CoreApi $core) {}
+    public function __construct(
+        private readonly CoreApi $core,
+        private readonly ?VacancyTrashStore $trash = null,
+    ) {}
+
+    /** UI: скрыть guest/ручной trash (external HH id или Core UUID). */
+    public function isTrashed(string $externalId = '', string $coreId = ''): bool
+    {
+        return $this->trash?->contains($externalId, $coreId) ?? false;
+    }
 
     /**
      * Сводка по резюме: пачка = suitable за recent (3 дня), не «последний пустой run».
@@ -107,10 +116,11 @@ final class ListForResume
 
     /**
      * Вердикты suitable за RECENT_DAYS (то, что видит UI «за 3 дня»).
+     * Публичный — чтобы score-ten/фон обновляли ui_home_summary без полного summaryByResume.
      *
      * @return array{seen: int, unscored: int, skip: int, consider: int}
      */
-    private function summarizeRecentBatch(string $resumeId): array
+    public function summarizeRecentBatch(string $resumeId): array
     {
         $stats = ['seen' => 0, 'unscored' => 0, 'skip' => 0, 'consider' => 0];
         try {
@@ -131,7 +141,9 @@ final class ListForResume
             } elseif ($this->toneIsConsider($verdict)) {
                 $stats['consider']++;
             } else {
-                $stats['unscored']++;
+                // Неизвестный вердикт ≠ «без оценки»: иначе apply/review-опечатки
+                // раздувают кнопку «Оценить N» при уже закрытой пачке.
+                $stats['consider']++;
             }
         }
 
@@ -257,6 +269,9 @@ final class ListForResume
         $recentItems = [];
         $allItems = [];
         foreach ($collected as $row) {
+            if ($this->isTrashedCollectedRow($row)) {
+                continue;
+            }
             $discovered = $this->parseTime((string) ($row['discovered_at'] ?? ''));
             if ($discovered === null || $discovered < $historySince) {
                 continue;
@@ -515,8 +530,10 @@ final class ListForResume
         $staleBotTitle = HhBotWall::looksLike($title);
         $sourceStatus = '';
         $archived = HhVacancyClosed::looksLike($title);
-        // Старые SearchRun item без serp_meta / без HH id в url — добираем из Core.
-        if ($vacancyId !== '' && ($title === '' || $staleBotTitle || $company === '' || $url === '' || $externalId === '')) {
+        // Список / apply: без N+1 getVacancy на пустой company/title.
+        // HH id — из url; detail/rehydrate чинят bot-wall и пустые поля.
+        // getVacancy только если нет external_id (иначе apply пропустит вакансию).
+        if ($vacancyId !== '' && $externalId === '') {
             try {
                 $vacancy = $this->core->getVacancy($vacancyId);
                 $companyRow = is_array($vacancy['company'] ?? null) ? $vacancy['company'] : [];
@@ -533,13 +550,15 @@ final class ListForResume
                 if ($url === '') {
                     $url = trim((string) ($vacancy['url'] ?? ''));
                 }
-                if ($externalId === '') {
-                    $externalId = trim((string) ($vacancy['external_id'] ?? ''));
+                $externalId = trim((string) ($vacancy['external_id'] ?? ''));
+                if ($externalId === '' && $url !== '' && preg_match('~/vacancy/(\d+)~', $url, $m) === 1) {
+                    $externalId = $m[1];
                 }
                 $sourceStatus = trim((string) ($vacancy['source_status'] ?? ''));
                 $archived = $archived
                     || !empty($vacancy['archived'])
                     || strtolower($sourceStatus) === 'archived'
+                    || strtolower($sourceStatus) === 'trash'
                     || HhVacancyClosed::looksLike($coreTitle);
             } catch (CoreException) {
                 // оставляем пустые поля списка
@@ -619,8 +638,10 @@ final class ListForResume
         [$body, $skills] = $this->splitDescriptionSkills($description);
         $company = is_array($vacancy['company'] ?? null) ? $vacancy['company'] : [];
 
+        $sourceStatusLower = strtolower(trim((string) ($vacancy['source_status'] ?? '')));
         $archived = !empty($vacancy['archived'])
-            || strtolower(trim((string) ($vacancy['source_status'] ?? ''))) === 'archived';
+            || $sourceStatusLower === 'archived'
+            || $sourceStatusLower === 'trash';
 
         return [
             'core_id' => (string) ($vacancy['id'] ?? ''),
@@ -633,6 +654,10 @@ final class ListForResume
             'key_skills' => $skills,
             'salary_text' => (string) ($vacancy['salary_text'] ?? ''),
             'area_text' => (string) ($vacancy['area_text'] ?? ''),
+            'employment_text' => (string) ($vacancy['employment_text'] ?? ''),
+            'schedule_text' => (string) ($vacancy['schedule_text'] ?? ''),
+            'experience_text' => (string) ($vacancy['experience_text'] ?? ''),
+            'work_format_text' => (string) ($vacancy['work_format_text'] ?? ''),
             'outcome' => $outcome,
             'verdict' => $assessment['verdict'],
             'reason' => $assessment['reason'],
@@ -678,6 +703,22 @@ final class ListForResume
         $scope = strtolower(trim($scope));
 
         return $scope === 'all' ? 'all' : 'recent';
+    }
+
+    /** @param array<string, mixed> $row строка collectForResume / SearchRun item */
+    private function isTrashedCollectedRow(array $row): bool
+    {
+        if ($this->trash === null) {
+            return false;
+        }
+        $coreId = trim((string) ($row['vacancy_id'] ?? ''));
+        $externalId = '';
+        $url = trim((string) ($row['url'] ?? ''));
+        if ($url !== '' && preg_match('~/vacancy/(\d+)~', $url, $m) === 1) {
+            $externalId = $m[1];
+        }
+
+        return $this->trash->contains($externalId, $coreId);
     }
 
     private function recentCutoff(): DateTimeImmutable

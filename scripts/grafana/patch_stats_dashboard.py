@@ -132,12 +132,15 @@ def _rejection_rate_panel(y0: int) -> dict:
     panel = barchart_panel(
         324,
         "Отказы / отклики % по неделям × резюме",
-        """WITH weeks AS (
-  SELECT generate_series(
-    date_trunc('week', $__timeFrom()::timestamptz AT TIME ZONE 'Europe/Moscow'),
-    date_trunc('week', $__timeTo()::timestamptz AT TIME ZONE 'Europe/Moscow'),
-    interval '1 week'
-  ) AS week
+        """WITH bounds AS (
+  -- Полные календарные недели МСК, пересекающие range (не обрезать понедельник «хвостом» $__timeFrom).
+  SELECT
+    date_trunc('week', $__timeFrom()::timestamptz AT TIME ZONE 'Europe/Moscow') AS week_from,
+    date_trunc('week', $__timeTo()::timestamptz AT TIME ZONE 'Europe/Moscow') AS week_to
+),
+weeks AS (
+  SELECT generate_series(b.week_from, b.week_to, interval '1 week') AS week
+  FROM bounds b
 ),
 labels AS (
   SELECT unnest(ARRAY['PHP', 'PM', 'TPM']) AS resume_label
@@ -147,23 +150,27 @@ grid AS (
 ),
 applies AS (
   SELECT
-    date_trunc('week', applied_at AT TIME ZONE 'Europe/Moscow') AS week,
-    resume_label,
+    date_trunc('week', a.applied_at AT TIME ZONE 'Europe/Moscow') AS week,
+    a.resume_label,
     count(*)::int AS n
-  FROM ui_applied_events
-  WHERE $__timeFilter(applied_at)
-    AND resume_label IN ('TPM', 'PM', 'PHP')
-    AND source = 'apply'
+  FROM ui_applied_events a
+  CROSS JOIN bounds b
+  WHERE a.resume_label IN ('TPM', 'PM', 'PHP')
+    AND a.source = 'apply'
+    AND (a.applied_at AT TIME ZONE 'Europe/Moscow') >= b.week_from
+    AND (a.applied_at AT TIME ZONE 'Europe/Moscow') < b.week_to + interval '1 week'
   GROUP BY 1, 2
 ),
 rejections AS (
   SELECT
-    date_trunc('week', rejected_at AT TIME ZONE 'Europe/Moscow') AS week,
-    resume_label,
+    date_trunc('week', r.rejected_at AT TIME ZONE 'Europe/Moscow') AS week,
+    r.resume_label,
     count(*)::int AS n
-  FROM ui_rejection_events
-  WHERE $__timeFilter(rejected_at)
-    AND resume_label IN ('TPM', 'PM', 'PHP')
+  FROM ui_rejection_events r
+  CROSS JOIN bounds b
+  WHERE r.resume_label IN ('TPM', 'PM', 'PHP')
+    AND (r.rejected_at AT TIME ZONE 'Europe/Moscow') >= b.week_from
+    AND (r.rejected_at AT TIME ZONE 'Europe/Moscow') < b.week_to + interval '1 week'
   GROUP BY 1, 2
 )
 SELECT
@@ -176,6 +183,8 @@ SELECT
 FROM grid g
 LEFT JOIN applies a ON a.week = g.week AND a.resume_label = g.resume_label
 LEFT JOIN rejections r ON r.week = g.week AND r.resume_label = g.resume_label
+-- Пустые недели (0 откликов) не рисуем — иначе «дыра» слева от обрезанного range.
+WHERE coalesce(a.n, 0) > 0
 ORDER BY 1, 2""",
         y0 + 33,
         h=9,
@@ -183,10 +192,10 @@ ORDER BY 1, 2""",
         x=0,
     )
     panel["description"] = (
-        "Отказы / отклики за календарную неделю × живые резюме. "
-        "Дата отказа ≈ сообщение в чате HH (лаг 1–14 дн.). "
-        "Без даты в архиве и старые резюме не входят. "
-        "Смотри % после правки резюме при стабильных откликах."
+        "Отказы / отклики за полную календарную неделю × живые резюме. "
+        "Дата отказа ≈ сообщение в чате HH (лаг 1–14 дн.) — % может быть >100%, "
+        "если отказы пришли на отклики прошлых недель. "
+        "Без даты в архиве и старые резюме не входят."
     )
     panel["fieldConfig"]["defaults"]["unit"] = "percent"
     panel["fieldConfig"]["defaults"]["decimals"] = 1
@@ -823,6 +832,9 @@ counts AS (
   JOIN ui_vacancy_owner o ON o.vacancy_external_id = v.external_id
   WHERE $__timeFilter(v.first_seen_at)
     AND o.resume_label IN ('TPM', 'PM', 'PHP')
+    -- гостевой SERP / trash: archived, не в «живых» скачиваниях
+    AND NOT COALESCE(v.archived, false)
+    AND NOT EXISTS (SELECT 1 FROM vacancy_trash t WHERE t.vacancy_id = v.id)
   GROUP BY 1, 2
 )
 SELECT g.hour AS time, g.resume_label AS metric, coalesce(c.n, 0)::int AS value
@@ -926,6 +938,97 @@ LIMIT 40""",
             h=5,
         ),
     ]
+
+
+# Верхние KPI (не в row «Статистика») — правка SQL при --sync-queries.
+# Без trash: гостевой SERP раздувал SKIP/MAYBE «сегодня». TG: не сырой журнал lock_*.
+_TODAY_MSK = (
+    "date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') "
+    "AT TIME ZONE 'Europe/Moscow'"
+)
+_NOT_TRASH = (
+    "NOT COALESCE(v.archived, false)\n"
+    "  AND NOT EXISTS (SELECT 1 FROM vacancy_trash t WHERE t.vacancy_id = v.id)"
+)
+TOP_KPI_SQL: dict[int, str] = {
+    1: f"""SELECT count(*)::int AS value
+FROM assessments a
+JOIN vacancies v ON v.id = a.vacancy_id
+WHERE upper(a.verdict) = 'APPLY'
+  AND a.assessed_at >= {_TODAY_MSK}
+  AND {_NOT_TRASH}""",
+    2: f"""SELECT count(*)::int AS value
+FROM assessments a
+JOIN vacancies v ON v.id = a.vacancy_id
+WHERE upper(a.verdict) = 'MAYBE'
+  AND a.assessed_at >= {_TODAY_MSK}
+  AND {_NOT_TRASH}""",
+    3: f"""SELECT count(*)::int AS value
+FROM assessments a
+JOIN vacancies v ON v.id = a.vacancy_id
+WHERE upper(a.verdict) = 'SKIP'
+  AND a.assessed_at >= {_TODAY_MSK}
+  AND {_NOT_TRASH}""",
+    4: """SELECT count(*)::int AS value
+FROM telegram_dm_events
+WHERE kind = 'captcha'
+  AND created_at > now() - interval '7 days'
+  AND (
+    (direction = 'meta' AND text = 'fallback_tg')
+    OR (direction = 'out' AND position('Капча' in text) > 0)
+  )""",
+    5: """SELECT count(*)::int AS value
+FROM telegram_dm_events
+WHERE kind = 'letter'
+  AND direction = 'out'
+  AND created_at > now() - interval '7 days'""",
+    6: """SELECT count(*)::int AS value
+FROM telegram_dm_events
+WHERE kind = 'screening'
+  AND direction = 'out'
+  AND created_at > now() - interval '7 days'""",
+    10: f"""SELECT
+  date_trunc('day', a.assessed_at AT TIME ZONE 'Europe/Moscow') AS time,
+  CASE lower(a.verdict)
+    WHEN 'apply' THEN 'отклик'
+    WHEN 'maybe' THEN 'смотрим'
+    WHEN 'skip' THEN 'пропуск'
+    ELSE lower(a.verdict)
+  END AS metric,
+  count(*)::int AS value
+FROM assessments a
+JOIN vacancies v ON v.id = a.vacancy_id
+WHERE $__timeFilter(a.assessed_at)
+  AND {_NOT_TRASH}
+GROUP BY 1, 2
+ORDER BY 1""",
+}
+
+
+def _patch_top_kpi_panels(panels: list[dict]) -> int:
+    """Обновить rawSql верхних KPI (id 1–6, 10). Возвращает число обновлённых панелей."""
+    by_id = {
+        int(p["id"]): p
+        for p in panels
+        if isinstance(p.get("id"), int)
+    }
+    n = 0
+    for pid, sql in TOP_KPI_SQL.items():
+        panel = by_id.get(pid)
+        if panel is None:
+            continue
+        targets = panel.get("targets")
+        if not isinstance(targets, list) or targets == []:
+            panel["targets"] = [target(sql, format_as="table" if pid != 10 else "time_series")]
+            n += 1
+            continue
+        t0 = targets[0]
+        if not isinstance(t0, dict):
+            continue
+        if (t0.get("rawSql") or "").strip() != sql.strip():
+            t0["rawSql"] = sql
+            n += 1
+    return n
 
 
 # Панели, которые больше не возвращаем при bootstrap/patch (пользователь убрал).
@@ -1060,7 +1163,11 @@ def main(argv: list[str] | None = None) -> int:
                     gp = by_id[pid].setdefault("gridPos", {})
                     gp["x"] = 0
                     gp["w"] = 24
-        message = "sync-queries Статистика (keep user time/layout)"
+        top_n = _patch_top_kpi_panels(panels)
+        message = (
+            "sync-queries Статистика (keep user time/layout)"
+            + (f"; top KPI SQL ×{top_n}" if top_n else "")
+        )
         mode = "sync-queries"
     else:
         # Только prune (+ опционально недостающие панели). Без перезаписи SQL.

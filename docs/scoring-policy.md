@@ -44,7 +44,7 @@
 | Развитие продукта, интеграции, backlog, delivery | Фандрайзинг / поиск корпоративных партнёров / развитие партнёрских инициатив (в т.ч. НКО) |
 |  | CPO, у которого **основная** обязанность лично привлекать продавцов/клиентов |
 
-Слабый fit кандидата под Senior CPO → `maybe`/role-fit, **не** через `FIT.commercial_primary`. После DevAI срабатывает PHP `CommercialPrimaryGuard` (снимает ложный sales-SKIP у product-primary). Guard **не** роняет skip→maybe, если остаются другие hard-factors (`DESIRABILITY.leadgen_…` и т.п.).
+Слабый fit кандидата под Senior CPO → `maybe`/role-fit, **не** через `FIT.commercial_primary`. После DevAI срабатывает PHP `CommercialPrimaryGuard` (снимает ложный sales-SKIP **только** у явного product-economy: CPO/HoP/PO + product blob). Всё остальное с `FIT.commercial_primary` — fail-closed SKIP (банкир, гипермаркет, «менеджер отдела продаж», риелтор, торговый зал). Guard **не** роняет skip→maybe, если остаются другие hard-factors (`DESIRABILITY.leadgen_…` и т.п.).
 
 ## Можно в шортлист
 

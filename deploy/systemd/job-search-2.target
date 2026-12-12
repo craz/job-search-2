@@ -1,0 +1,10 @@
+[Unit]
+Description=job_search_2 (UI + schedule + grafana sync)
+Documentation=file:///data/Projects/job_search_2/docs/autostart.md
+RequiresMountsFor=/data/Projects/job_search_2
+After=network-online.target job-search.service
+Wants=network-online.target job-search.service
+Wants=job-search-2-ui.service job-search-2-schedule.service job-search-2-grafana-sync.service
+
+[Install]
+WantedBy=default.target

@@ -11,7 +11,7 @@ use JobSearch\Infrastructure\Telegram\TelegramDmException;
 use Playwright\Page\PageInterface;
 
 /**
- * Неизвестные вопросы анкеты → Telegram DM → fill + remember (как resume/hh_screening_tg).
+ * Анкета HH → Telegram DM: подтверждение черновика DevAI или ручной ввод → fill + remember.
  */
 final class TelegramScreeningSolver
 {
@@ -57,11 +57,80 @@ final class TelegramScreeningSolver
     }
 
     /**
-     * Спросить неизвестные вопросы; заполнить; сохранить в memory.
+     * Подтвердить черновик DevAI (ok / skip / правки 1: b) → fill + remember.
+     *
+     * @param list<ScreeningTask> $tasks
+     * @param array<int, string> $draftAnswers
+     *
+     * @return array{ok: bool, skip?: bool, timeout?: bool, filled?: int, error?: string, source?: string}
+     */
+    public function askConfirmDraft(
+        PageInterface $page,
+        array $tasks,
+        array $draftAnswers,
+        string $vacancyId = '',
+        string $title = '',
+    ): array {
+        if ($tasks === []) {
+            return ['ok' => true, 'filled' => 0, 'source' => 'devai'];
+        }
+
+        $body = self::formatConfirmMessage($tasks, $draftAnswers, $vacancyId, $title);
+
+        try {
+            $decision = $this->dm->withConversation(
+                'screening',
+                function (TelegramDmClient $dm) use ($body, $tasks, $draftAnswers): array {
+                    $dm->sendLongMessage($body);
+                    $raw = trim($dm->waitForText($this->timeoutS));
+                    $low = mb_strtolower($raw);
+                    if (in_array($low, ['ok', 'ок', 'да', 'yes', 'y', '+', '👍'], true)) {
+                        return ['ok' => true, 'answers' => $draftAnswers, 'source' => 'devai_ok'];
+                    }
+                    $parsed = self::parseOwnerAnswers($raw, count($tasks));
+                    if (!($parsed['ok'] ?? false)) {
+                        return $parsed;
+                    }
+                    if (!empty($parsed['skip'])) {
+                        return $parsed;
+                    }
+                    /** @var array<int, string> $patched */
+                    $patched = is_array($parsed['answers'] ?? null) ? $parsed['answers'] : [];
+                    // Частичные правки поверх черновика.
+                    foreach ($draftAnswers as $num => $val) {
+                        if (!array_key_exists($num, $patched) || trim((string) $patched[$num]) === '') {
+                            $patched[$num] = $val;
+                        }
+                    }
+
+                    return ['ok' => true, 'skip' => false, 'answers' => $patched, 'source' => 'devai_edit'];
+                },
+                $vacancyId,
+            );
+        } catch (TelegramDmException $e) {
+            return ['ok' => false, 'timeout' => true, 'error' => $e->getMessage()];
+        }
+
+        if (!($decision['ok'] ?? false)) {
+            return ['ok' => false, 'error' => (string) ($decision['error'] ?? 'не разобрал ответ')];
+        }
+        if (!empty($decision['skip'])) {
+            return ['ok' => false, 'skip' => true];
+        }
+
+        /** @var array<int, string> $answers */
+        $answers = is_array($decision['answers'] ?? null) ? $decision['answers'] : [];
+        $source = (string) ($decision['source'] ?? 'devai');
+
+        return $this->applyAnswers($page, $tasks, $answers, $vacancyId, $title, $source);
+    }
+
+    /**
+     * Спросить неизвестные вопросы вручную; заполнить; сохранить в memory.
      *
      * @param list<ScreeningTask> $tasks
      *
-     * @return array{ok: bool, skip?: bool, timeout?: bool, filled?: int, error?: string}
+     * @return array{ok: bool, skip?: bool, timeout?: bool, filled?: int, error?: string, source?: string}
      */
     public function askAndFill(
         PageInterface $page,
@@ -99,6 +168,24 @@ final class TelegramScreeningSolver
 
         /** @var array<int, string> $answers */
         $answers = is_array($parsed['answers'] ?? null) ? $parsed['answers'] : [];
+
+        return $this->applyAnswers($page, $tasks, $answers, $vacancyId, $title, 'tg');
+    }
+
+    /**
+     * @param list<ScreeningTask> $tasks
+     * @param array<int, string> $answers
+     *
+     * @return array{ok: bool, filled?: int, error?: string, source?: string}
+     */
+    private function applyAnswers(
+        PageInterface $page,
+        array $tasks,
+        array $answers,
+        string $vacancyId,
+        string $title,
+        string $source,
+    ): array {
         $pairs = [];
         $filled = 0;
         foreach ($tasks as $i => $task) {
@@ -107,7 +194,6 @@ final class TelegramScreeningSolver
             if ($ans === '' || in_array($ans, ['-', '—', '–', '.'], true)) {
                 continue;
             }
-            // «b: пояснение» / «d: свой текст» — клик по букве + textarea.
             $choice = $ans;
             $extra = '';
             if (preg_match('/^([a-zа-яё])\s*[:\-]\s*(.+)$/ui', $ans, $m) === 1) {
@@ -120,6 +206,7 @@ final class TelegramScreeningSolver
                     'ok' => false,
                     'error' => "не удалось заполнить вопрос {$num}",
                     'filled' => $filled,
+                    'source' => $source,
                 ];
             }
             if ($extra !== '') {
@@ -131,10 +218,62 @@ final class TelegramScreeningSolver
         }
 
         if ($this->memory !== null && $pairs !== []) {
-            $this->memory->remember($pairs, 'tg', $vacancyId !== '' ? $vacancyId : null, $title !== '' ? $title : null);
+            $this->memory->remember(
+                $pairs,
+                $source !== '' ? $source : 'tg',
+                $vacancyId !== '' ? $vacancyId : null,
+                $title !== '' ? $title : null,
+            );
         }
 
-        return ['ok' => true, 'filled' => $filled];
+        return ['ok' => true, 'filled' => $filled, 'source' => $source];
+    }
+
+    /**
+     * @param list<ScreeningTask> $tasks
+     * @param array<int, string> $draftAnswers
+     */
+    public static function formatConfirmMessage(
+        array $tasks,
+        array $draftAnswers,
+        string $vacancyId = '',
+        string $title = '',
+    ): string {
+        $head = "Анкета HH — черновик DevAI. Подтверди:\n"
+            . "ok — как есть\n"
+            . "skip — пропуск вакансии\n"
+            . "или правки строками: 1: b / 2: текст\n";
+        if ($title !== '') {
+            $head .= 'Вакансия: ' . mb_substr($title, 0, 120) . "\n";
+        }
+        if ($vacancyId !== '') {
+            $head .= 'https://hh.ru/vacancy/' . rawurlencode($vacancyId) . "\n";
+        }
+        $head .= "\n";
+
+        $letters = 'abcdefghijklmnopqrstuvwxyz';
+        $lines = [];
+        foreach ($tasks as $i => $task) {
+            $n = $i + 1;
+            $q = trim($task->question) !== '' ? $task->question : "вопрос {$n}";
+            $q = preg_replace('/\s+/u', ' ', $q) ?? $q;
+            $draft = trim((string) ($draftAnswers[$n] ?? ''));
+            $lines[] = $n . '. ' . mb_substr($q, 0, 400);
+            foreach (array_slice($task->options, 0, 12) as $j => $opt) {
+                $label = trim($opt->label);
+                if ($label === '') {
+                    continue;
+                }
+                $letter = $j < strlen($letters) ? $letters[$j] : (string) ($j + 1);
+                $lines[] = '   ' . $letter . ') ' . mb_substr($label, 0, 220);
+            }
+            if ($task->options === []) {
+                $lines[] = '   → свободный текст';
+            }
+            $lines[] = '   → черновик: ' . ($draft !== '' ? mb_substr($draft, 0, 400) : '—');
+        }
+
+        return $head . implode("\n", $lines);
     }
 
     /**

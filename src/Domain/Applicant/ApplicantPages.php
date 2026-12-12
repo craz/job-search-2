@@ -52,13 +52,42 @@ interface ApplicantPages
      */
     public function readSuitableSerpPage(PageInterface $page, string $resumeId, int $serpPage): array;
 
+    /**
+     * Keyword-SERP (подработки): H1 «Найдено N вакансий» без «подходящих» — ок.
+     *
+     * @return array{
+     *   items: list<\JobSearch\Domain\Vacancy\VacancyCard>,
+     *   total: int|null
+     * }
+     */
+    public function readKeywordSerpPage(PageInterface $page, string $serpUrl): array;
+
     public function readVacancyDetail(PageInterface $page, VacancyCard $card): VacancyDetail;
 
+    /**
+     * Снять bot-wall / капчу на текущей странице (клик «не робот» → auto/TG-солвер).
+     * true = стены больше нет (или её не было).
+     */
+    public function clearBotWallIfPresent(PageInterface $page, string $context = ''): bool;
+
     public function readResumeTxt(PageInterface $page, string $externalId, string $title): string;
+
+    /**
+     * PDF резюме через UI-конвертер hh.ru («Скачать → Adobe Reader • pdf»).
+     *
+     * @return array{bytes: string, filename: string}
+     */
+    public function readResumePdf(PageInterface $page, string $externalId, string $title): array;
 
     public function readResumes(PageInterface $page): ResumeList;
 
     public function looksLoggedIn(PageInterface $page): bool;
+
+    /**
+     * Fail-closed: без живой applicant-сессии бросает login_required.
+     * Вызывать до любого SERP/ingest — иначе HH отдаёт общий поиск (~800k).
+     */
+    public function requireLoggedIn(PageInterface $page): void;
 
     public function switchCity(PageInterface $page, string $cityName): void;
 
@@ -81,6 +110,14 @@ interface ApplicantPages
      * @return list<ChatSummary>
      */
     public function listChats(PageInterface $page): array;
+
+    /**
+     * Полные данные чата + сообщения: GET chatik /chat_data (не mark_read).
+     * Предусловие: уже открыт /chat в той же сессии (cookies chatik).
+     *
+     * @return array<string, mixed>
+     */
+    public function fetchChatData(PageInterface $page, string $chatId): array;
 
     /**
      * Покинуть чаты (инбокс HH). Не hard-delete — POST chatik /leave.

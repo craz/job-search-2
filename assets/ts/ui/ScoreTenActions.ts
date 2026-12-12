@@ -42,12 +42,29 @@ export class ScoreTenActions {
 
     try {
       const q = resume !== '' ? `&resume=${encodeURIComponent(resume)}` : '';
-      const response = await fetch(`/?job=score_ten&format=json${q}`);
-      const data = (await response.json()) as {
+      const response = await fetch(`/?job=score_ten&format=json${q}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20_000),
+      });
+      const raw = await response.text();
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      if (raw.trim() === '') {
+        throw new Error('Пустой ответ сервера (догон не стартовал).');
+      }
+      let data: {
         ok?: boolean;
+        started?: boolean;
         enqueued?: number;
         message?: string;
+        resume_ids?: string[];
       };
+      try {
+        data = JSON.parse(raw) as typeof data;
+      } catch {
+        throw new Error('Сервер вернул не JSON — догон слишком долгий для HTTP.');
+      }
       const ok = Boolean(data.ok);
       const message =
         typeof data.message === 'string' && data.message !== ''
@@ -57,19 +74,27 @@ export class ScoreTenActions {
             : 'Не удалось отправить на оценку.';
       this.showToast(message, ok);
 
-      if (ok && resume !== '' && this.progress !== null) {
-        this.progress.watch(resume);
+      if (ok && this.progress !== null) {
+        if (resume !== '') {
+          this.progress.watch(resume);
+        } else if (Array.isArray(data.resume_ids)) {
+          for (const id of data.resume_ids) {
+            if (typeof id === 'string' && id.trim() !== '') {
+              this.progress.watch(id.trim());
+            }
+          }
+        }
       }
 
       if (ok && resume === '') {
-        // «Оценить оставшиеся» — перезагрузка, чтобы обновить счётчики.
+        // «Оценить оставшиеся» — фон уже крутится; reload через пару секунд обновит полоски.
         window.setTimeout(() => {
           window.location.reload();
-        }, 600);
+        }, 1200);
         return;
       }
 
-      if (ok && resume !== '') {
+      if (ok && resume !== '' && !data.started) {
         button.remove();
         return;
       }

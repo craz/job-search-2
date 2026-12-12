@@ -21,6 +21,7 @@ final class ScoreTen
         private readonly ScoringApi $scoring,
         private readonly SyncResumeContext $syncResume,
         private readonly ?VacancyResumeOwnerStore $owners = null,
+        private readonly ?ListForResume $list = null,
     ) {}
 
     /**
@@ -359,13 +360,24 @@ final class ScoreTen
     }
 
     /**
-     * Неоценённые core UUID: все suitable-run этого резюме (свежие первые) + owner-привязки.
+     * Неоценённые core UUID для догона.
+     * Канон кнопки «Оценить» — то же recent-окно (3 дня), что сводка главной.
+     * Исторический fallback (N×hasAssessment) только если ListForResume недоступен:
+     * иначе пустой recent → минутный обход сотен run и «кнопка ничего не делает».
      *
      * @return list<string>
      */
     private function unscoredVacancyIdsForResume(string $resumeId, int $limit): array
     {
         $limit = max(1, $limit);
+        if ($this->list !== null) {
+            $fromRecent = $this->unscoredFromRecentList($resumeId, $limit);
+            // null = list упал; [] = recent прочитан, неоценённых нет — не ходим в историю.
+            if ($fromRecent !== null) {
+                return $fromRecent;
+            }
+        }
+
         /** @var array<string, true> $seen */
         $seen = [];
         $ids = [];
@@ -401,6 +413,42 @@ final class ScoreTen
         return $ids;
     }
 
+    /**
+     * Неоценённые из UI-пачки (3 дня). null — list недоступен; [] — пачка есть, догонять нечего.
+     *
+     * @return list<string>|null
+     */
+    private function unscoredFromRecentList(string $resumeId, int $limit): ?array
+    {
+        if ($this->list === null) {
+            return null;
+        }
+        try {
+            $pack = $this->list->listForResume($resumeId, 'recent');
+        } catch (\Throwable) {
+            return null;
+        }
+        $ids = [];
+        foreach ($pack['items'] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $verdict = strtolower(trim((string) ($row['verdict'] ?? '')));
+            if ($verdict !== '') {
+                continue;
+            }
+            $id = trim((string) ($row['core_id'] ?? ''));
+            if ($id === '') {
+                continue;
+            }
+            $ids[] = $id;
+            if (count($ids) >= $limit) {
+                break;
+            }
+        }
+
+        return $ids;
+    }
     /**
      * Core vacancy_id из suitable-run резюме за CATCHUP_DAYS (новые discovered первыми).
      *

@@ -16,4 +16,10 @@ interface BrowserGateway
      * Контекст обязан закрыть вызывающий.
      */
     public function openChromium(?string $storageStatePath = null): BrowserContextInterface;
+
+    /**
+     * Гасит Playwright-клиент / node-сервер после context->close().
+     * Иначе процесс node остаётся жить до конца PHP (мешает apply / слоту).
+     */
+    public function close(): void;
 }

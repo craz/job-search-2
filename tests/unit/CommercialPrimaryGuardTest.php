@@ -87,13 +87,58 @@ $out = $guard->apply($fakeCommercialSkip, $cpoSales);
 $assert($out['verdict'] === 'skip' && in_array('FIT.commercial_primary', $out['decisive_factors'], true), 'CPO sales-duty: keep skip');
 $assert(!$guard->shouldDemoteCommercialSkip($cpoSales), 'CPO sales-duty: no demote');
 
-// 7) Неоднозначная роль без sales title — maybe без commercial factor
+// 7) Не product-economy без sales title — fail-closed SKIP (не лить в «Смотрим»)
 $amb = [
     'title' => 'Руководитель направления',
     'description' => 'Развитие направления, коммерческий результат и координация команды.',
 ];
 $out = $guard->apply($fakeCommercialSkip, $amb);
-$assert($out['verdict'] === 'maybe' && !in_array('FIT.commercial_primary', $out['decisive_factors'], true), 'Ambiguous: maybe without commercial factor');
+$assert($out['verdict'] === 'skip' && in_array('FIT.commercial_primary', $out['decisive_factors'], true), 'Ambiguous non-product: keep skip');
+$assert(!$guard->shouldDemoteCommercialSkip($amb), 'Ambiguous non-product: no demote');
+
+// 8) Риелтор / торговый зал / банкир / гипермаркет — НЕ demote
+$realtor = [
+    'title' => 'Менеджер по недвижимости',
+    'description' => 'Показы объектов, переговоры с клиентами, закрытие сделок по недвижимости.',
+];
+$out = $guard->apply($fakeCommercialSkip, $realtor);
+$assert($out['verdict'] === 'skip' && in_array('FIT.commercial_primary', $out['decisive_factors'], true), 'Realtor: keep skip');
+$assert(!$guard->shouldDemoteCommercialSkip($realtor), 'Realtor: no demote');
+
+$floor = [
+    'title' => 'Сотрудник торгового зала (ТЦ Тандем)',
+    'description' => 'Консультирование покупателей, выкладка товара, работа в торговом зале.',
+];
+$out = $guard->apply($fakeCommercialSkip, $floor);
+$assert($out['verdict'] === 'skip', 'Retail floor: keep skip');
+
+$parts = [
+    'title' => 'Менеджер по продаже запасных частей',
+    'description' => 'Продажа запчастей, коммерческие предложения и счета.',
+];
+$out = $guard->apply($fakeCommercialSkip, $parts);
+$assert($out['verdict'] === 'skip', 'Spare parts sales: keep skip');
+
+$banker = [
+    'title' => 'Пеший мобильный банкир',
+    'description' => 'Передавать клиентам банковские карты; консультировать по услугам банка.',
+];
+$out = $guard->apply($fakeCommercialSkip, $banker);
+$assert($out['verdict'] === 'skip', 'Mobile banker: keep skip');
+
+$hyper = [
+    'title' => 'Заместитель директора гипермаркета',
+    'description' => 'Управление продажами, ассортиментом и ценовой политикой гипермаркета.',
+];
+$out = $guard->apply($fakeCommercialSkip, $hyper);
+$assert($out['verdict'] === 'skip', 'Hypermarket: keep skip');
+
+$salesDept = [
+    'title' => 'Менеджер отдела продаж',
+    'description' => 'Поиск закупок, подготовка предложений и переговоры с заказчиками.',
+];
+$out = $guard->apply($fakeCommercialSkip, $salesDept);
+$assert($out['verdict'] === 'skip', 'Sales dept manager: keep skip');
 
 // apply без commercial factor не трогаем
 $keep = $guard->apply([

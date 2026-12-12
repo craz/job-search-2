@@ -1,8 +1,8 @@
 # HTML UI и кеш
 
 **Зачем:** смотреть аккаунт / город / резюме без блокировки страницы на Playwright.  
-**Что делает:** читает `FileCache`; долгие операции — фон + экран busy.  
-**Где код:** `public/index.php`, `Infrastructure/Cache/*`, `Presentation/View/HtmlPageView`, `bin/hh.php` (`refresh` / `job-set-city` / `vacancies`), `assets/ts/busy/*`.
+**Что делает:** читает `PostgresCache` (`js2_cache`); долгие операции — фон + экран busy.  
+**Где код:** `public/index.php`, `Infrastructure/Cache/*`, `Presentation/View/HtmlPageView`, `bin/hh.php` (`refresh` / `job-set-city` / `vacancies`), `assets/ts/busy/*`. См. [postgres-cache.md](postgres-cache.md).
 
 ## Запуск
 
@@ -11,11 +11,11 @@ npm run ui
 # открыть http://127.0.0.1:8888/  (не localhost, не :8890)
 ```
 
-Снаружи **`:8888`** — Node-прокси (`scripts/ui_dev_server.mjs`): `/build/*` и CSS с диска; HTML/API → `php -S :18789`. Так LiveReload не клинит вместе с тяжёлой главной (однопоточный PHP).
+Снаружи **`:8888`** — Node-прокси (`scripts/ui_dev_server.mjs`): `/build/*` и CSS с диска; HTML/API → **пул** `php -S` (`scripts/ui_php_pool.mjs`, по умолчанию 4 воркера на `:18789`…`:18792`, round-robin). Один `php -S` однопоточный — пул держит параллель (poll статуса / PDF / соседняя вкладка), пока одна вкладка тянет тяжёлую главную. `UI_PHP_WORKERS`, `UI_PHP_PORT`. PDF и `job=status` дополнительно идут через CLI-bypass в прокси.
 
 JS — same-origin `/build` (см. [frontend-vite](frontend-vite.md)).
 
-## Ключи кеша (`data/cache/`)
+## Ключи кеша (`js2_cache`)
 
 | Key | Содержимое |
 |--|--|
@@ -24,9 +24,9 @@ JS — same-origin `/build` (см. [frontend-vite](frontend-vite.md)).
 | `resumes` | список резюме |
 | `resume_texts` | тексты TXT |
 | `ui_home_summary` | сводка главной (vacancies + daily_progress), TTL ~20 с |
-| `job.status.json` | состояние фонового job |
+| `job_status` | состояние фонового job (`JobBusy`) |
 
-Вакансии хранятся в **Core/Postgres** (SearchRun `resume_suitable`), не в FileCache — см. [vacancies-fetch.md](vacancies-fetch.md).
+Вакансии хранятся в **Core/Postgres** (SearchRun `resume_suitable`), не в операционном кеше — см. [vacancies-fetch.md](vacancies-fetch.md).
 
 ## Busy / jobs
 

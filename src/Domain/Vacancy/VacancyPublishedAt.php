@@ -37,8 +37,31 @@ final class VacancyPublishedAt
             return null;
         }
 
+        $tz = new DateTimeZone('Europe/Moscow');
+
+        // Magritte: «Опубликована 21.11.2026»
         if (preg_match(
-            '/(?:вакансия\s+опубликована\s+)?(\d{1,2})\s+([а-яё]+)\s+(\d{4})/ui',
+            '/(?:опубликована|вакансия\s+опубликована)\s+(\d{1,2})\.(\d{2})\.(\d{4})/ui',
+            $raw,
+            $mDot,
+        ) === 1) {
+            $day = (int) $mDot[1];
+            $month = (int) $mDot[2];
+            $year = (int) $mDot[3];
+            if ($month >= 1 && $month <= 12 && $day >= 1 && $day <= 31 && $year >= 2000) {
+                $dt = DateTimeImmutable::createFromFormat(
+                    '!Y-n-j',
+                    sprintf('%d-%d-%d', $year, $month, $day),
+                    $tz,
+                );
+                if ($dt !== false) {
+                    return $dt;
+                }
+            }
+        }
+
+        if (preg_match(
+            '/(?:(?:вакансия\s+)?опубликована\s+)?(\d{1,2})\s+([а-яё]+)\s+(\d{4})/ui',
             $raw,
             $m,
         ) !== 1) {
@@ -53,7 +76,6 @@ final class VacancyPublishedAt
             return null;
         }
 
-        $tz = new DateTimeZone('Europe/Moscow');
         $dt = DateTimeImmutable::createFromFormat('!Y-n-j', sprintf('%d-%d-%d', $year, $month, $day), $tz);
         if ($dt === false) {
             return null;

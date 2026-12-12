@@ -32,6 +32,7 @@ final class VacancyPageController
             $scope,
             $resumes,
             $query,
+            withPeerConsiderCounts: true,
         );
     }
 }

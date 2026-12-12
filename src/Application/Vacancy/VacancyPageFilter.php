@@ -158,7 +158,7 @@ final class VacancyPageFilter
             return true;
         }
         $status = strtolower(trim((string) ($row['source_status'] ?? '')));
-        if ($status === 'archived') {
+        if ($status === 'archived' || $status === 'trash') {
             return true;
         }
 
