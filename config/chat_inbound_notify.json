@@ -1,0 +1,40 @@
+{
+  "comment": "TG: тип + action_required + open + live_delta. Preview списка — слать (fail-open); invite из preview — нет.",
+  "notify_require_live_delta": true,
+  "notify_require_open_question": true,
+  "notify_allow_list_preview": true,
+  "notify_allow_ambiguous_types": [
+    "employer_question",
+    "info_request",
+    "questionnaire_question",
+    "external_form",
+    "test_assignment"
+  ],
+  "notify_require_confirmed_types": [
+    "interview_invite",
+    "call_invite",
+    "bot_interview_invite",
+    "job_offer"
+  ],
+  "max_retry_failed": 15,
+  "notify": {
+    "application_sent": false,
+    "application_acknowledgement": false,
+    "resume_view": false,
+    "auto_greeting": false,
+    "questionnaire_question": true,
+    "employer_question": true,
+    "info_request": true,
+    "external_form": true,
+    "test_assignment": true,
+    "bot_interview_invite": true,
+    "call_invite": true,
+    "interview_invite": true,
+    "job_offer": true,
+    "rejection": false,
+    "system_message": false,
+    "unknown_inbound": false,
+    "status_change": false,
+    "preview_change": false
+  }
+}
