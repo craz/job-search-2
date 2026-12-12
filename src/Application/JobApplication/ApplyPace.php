@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace JobSearch\Application\JobApplication;
 
+use JobSearch\Infrastructure\Job\OpsEventLog;
+
 /**
  * Пауза между откликами в пакете (антибот): 30–60 с случайно.
  */
@@ -27,7 +29,9 @@ final class ApplyPace
         if ($sec <= 0) {
             return;
         }
-        fwrite(STDERR, "APPLY_PACE sleep {$sec}s\n");
+        $msg = "APPLY_PACE sleep {$sec}s";
+        fwrite(STDERR, $msg . "\n");
+        OpsEventLog::append('apply', $msg);
         sleep($sec);
     }
 }

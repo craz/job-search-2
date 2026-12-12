@@ -3,9 +3,13 @@ declare(strict_types=1);
 
 namespace JobSearch\Application\Schedule;
 
+use JobSearch\Infrastructure\Cache\CacheFactory;
+use JobSearch\Infrastructure\Job\JobBusy;
+
 /**
- * Один тик планировщика: запускает due-задачи через `php bin/hh.php <command>`.
- * Пропускает, если UI-job уже running (общий job.status.json).
+ * Один тик планировщика: due-задачи через `php bin/hh.php <command>`.
+ * Долгие sync — nohup + JobBusy; apply-offer (TG) бежит даже при занятом sync.
+ * При pending_go sync не стартуем — сначала дожимаем отклики.
  */
 final class RunScheduledTasks
 {
@@ -13,17 +17,19 @@ final class RunScheduledTasks
     private const ALLOWED = [
         'chats',
         'vacancies',
+        'vacancies-full',
         'resume-views',
         'leave-rejections',
         'leave-old',
         'refresh',
+        'apply-offer',
     ];
 
     public function __construct(
         private readonly string $root,
         private readonly ScheduleConfig $config,
         private readonly ScheduleStore $store,
-        private readonly string $jobStatusPath,
+        private readonly JobBusy $busy,
         private readonly string $phpBinary = PHP_BINARY,
     ) {}
 
@@ -34,7 +40,8 @@ final class RunScheduledTasks
     {
         $now = time();
         $state = $this->store->read();
-        $busy = $this->jobIsBusy();
+        $browserBusy = $this->busy->isBusy();
+        $pendingGo = $this->hasPendingApplyGo();
         $results = [];
 
         foreach ($this->config->tasks() as $task) {
@@ -61,16 +68,6 @@ final class RunScheduledTasks
                 ];
                 continue;
             }
-            if ($busy) {
-                $results[] = [
-                    'id' => $task['id'],
-                    'ran' => false,
-                    'skipped' => 'job_busy',
-                    'ok' => null,
-                    'message' => 'UI-job занят — пропуск.',
-                ];
-                continue;
-            }
             if (!in_array($task['command'], self::ALLOWED, true)) {
                 $results[] = [
                     'id' => $task['id'],
@@ -82,8 +79,44 @@ final class RunScheduledTasks
                 continue;
             }
 
-            $run = $this->runCommand($task['command']);
-            $this->store->recordTask($task['id'], $run['ok'], $run['message']);
+            // apply-offer: TG до go — можно при занятом sync; Playwright-команды — нет.
+            $background = JobBusy::scheduleSpawnsInBackground($task['command']);
+            if ($pendingGo && $background) {
+                $results[] = [
+                    'id' => $task['id'],
+                    'ran' => false,
+                    'skipped' => 'pending_go',
+                    'ok' => null,
+                    'message' => 'Ждём слот под TG go — sync отложен.',
+                ];
+                continue;
+            }
+            if ($browserBusy && $background) {
+                $results[] = [
+                    'id' => $task['id'],
+                    'ran' => false,
+                    'skipped' => 'job_busy',
+                    'ok' => null,
+                    'message' => 'HH-job занят — пропуск.',
+                ];
+                continue;
+            }
+
+            $run = $background
+                ? $this->runBackground($task['command'])
+                : $this->runForeground($task['command']);
+            if (!empty($run['skipped'])) {
+                $results[] = [
+                    'id' => $task['id'],
+                    'ran' => false,
+                    'skipped' => (string) $run['skipped'],
+                    'ok' => null,
+                    'message' => (string) ($run['message'] ?? ''),
+                ];
+                continue;
+            }
+
+            $this->store->recordTask($task['id'], (bool) $run['ok'], (string) $run['message']);
             $results[] = [
                 'id' => $task['id'],
                 'ran' => true,
@@ -98,8 +131,12 @@ final class RunScheduledTasks
         return $results;
     }
 
-    /** @return array{ok: bool, message: string} */
-    private function runCommand(string $command): array
+    /**
+     * Короткий sync exec (apply-offer).
+     *
+     * @return array{ok: bool, message: string, skipped?: string}
+     */
+    private function runForeground(string $command): array
     {
         $php = $this->phpBinary !== '' ? $this->phpBinary : 'php';
         $cmd = escapeshellarg($php) . ' ' . escapeshellarg($this->root . '/bin/hh.php')
@@ -120,26 +157,59 @@ final class RunScheduledTasks
         return ['ok' => $code === 0, 'message' => $message];
     }
 
-    private function jobIsBusy(): bool
+    /**
+     * Долгий Playwright: flock mark running → nohup (демон не ждёт конец).
+     *
+     * @return array{ok: bool, message: string, skipped?: string}
+     */
+    private function runBackground(string $command): array
     {
-        if (!is_readable($this->jobStatusPath)) {
+        $slot = JobBusy::slotForCommand($command);
+        $job = str_replace('-', '_', $command);
+        if (!$this->busy->tryMarkRunning($job, $slot, [
+            'message' => 'Schedule: ' . $command . '…',
+            'source' => 'schedule',
+        ])) {
+            return [
+                'ok' => false,
+                'skipped' => 'job_busy',
+                'message' => 'HH-job занят — пропуск.',
+            ];
+        }
+
+        $php = $this->phpBinary !== '' ? $this->phpBinary : 'php';
+        $logFile = $this->busy->jobLogPath();
+        $cmd = escapeshellarg($php) . ' ' . escapeshellarg($this->root . '/bin/hh.php')
+            . ' ' . escapeshellarg($command);
+        // echo $! — сразу реальный pid, иначе QUEUED_GRACE истекает и пускается второй Playwright.
+        $full = 'nohup ' . $cmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1 & echo $!';
+        $out = [];
+        exec($full, $out);
+        $pid = (int) trim((string) ($out[0] ?? ''));
+        if ($pid > 0) {
+            $this->busy->bindPid($pid, [
+                'job' => $job,
+                'slot' => $slot,
+                'message' => 'Schedule: ' . $command . ' (pid ' . $pid . ')…',
+                'source' => 'schedule',
+            ]);
+        }
+
+        return ['ok' => true, 'message' => 'Запущено в фоне: ' . $command];
+    }
+
+    /** TG go уже принят — не занимать Playwright sync'ом. */
+    private function hasPendingApplyGo(): bool
+    {
+        try {
+            $entry = CacheFactory::fromProjectRoot($this->root)->get('apply_offer_state');
+        } catch (\Throwable) {
             return false;
         }
-        $raw = file_get_contents($this->jobStatusPath);
-        $data = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($data)) {
-            return false;
-        }
-        $state = strtolower(trim((string) ($data['state'] ?? '')));
-        if ($state !== 'running') {
-            return false;
-        }
-        $updated = (int) ($data['updated_at'] ?? 0);
-        // Зависший running старше 30 минут не блокируем навсегда.
-        if ($updated > 0 && (time() - $updated) > 1800) {
+        if ($entry === null || !is_array($entry->payload)) {
             return false;
         }
 
-        return true;
+        return !empty($entry->payload['pending_go']);
     }
 }
