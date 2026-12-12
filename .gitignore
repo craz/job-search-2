@@ -25,7 +25,7 @@ T01.1_reconstructed/
 T02_skills_research/
 T02.8.1_skills_research/
 T02.9_resume_experiment/
-T06.1/logs/
+docs/sidegigs/T06.1/logs/
 
 # Browser session / local DB / keys (если всплывут вне data/)
 **/hh_storage_state.json

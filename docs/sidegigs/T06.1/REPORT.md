@@ -29,7 +29,7 @@
 - `src/Presentation/View/SideGigsPageView.php`
 - `docs/sidegigs.md`
 - `tests/unit/SideGigModuleTest.php`
-- `T06.1/*` (этот отчёт, логи, выборки)
+- `docs/sidegigs/T06.1/*` (этот отчёт, логи, выборки)
 
 ### Изменённые
 
@@ -58,21 +58,21 @@
 
 | Команда | Exit | Лог |
 |--|--|--|
-| `php -l` (ключевые файлы) | 0 | `T06.1/logs/T06.1_php_lint_20261211T201221Z.*` |
-| `php tests/unit/SideGigModuleTest.php` | 0 | `T06.1/logs/T06.1_unit_20261211T201221Z_rerun.*` |
-| `php tests/unit/CommercialPrimaryGuardTest.php` | 0 | `T06.1/logs/T06.1_guard_20261211T201221Z.*` |
+| `php -l` (ключевые файлы) | 0 | `docs/sidegigs/T06.1/logs/T06.1_php_lint_20261211T201221Z.*` |
+| `php tests/unit/SideGigModuleTest.php` | 0 | `docs/sidegigs/T06.1/logs/T06.1_unit_20261211T201221Z_rerun.*` |
+| `php tests/unit/CommercialPrimaryGuardTest.php` | 0 | `docs/sidegigs/T06.1/logs/T06.1_guard_20261211T201221Z.*` |
 
 ## Живой поиск
 
 | Профиль | Exit | Найдено | Ingest | Reuse | Fail | Лог |
 |--|--|--|--|--|--|--|
-| `php_web` | 0 | 23 | 12 | 10 | 1 | `T06.1/logs/T06.1_live_php_web_20261211T201421Z.*` |
-| `pm_delivery` | 0 | 26 | 23 | 2 | 1 | `T06.1/logs/T06.1_live_pm_delivery_20261211T201515Z.*` |
-| score 20+27 | 0 | — | — | — | 0 | `T06.1/logs/T06.1_live_score_heuristic_*`, `…_score_rest_*` |
+| `php_web` | 0 | 23 | 12 | 10 | 1 | `docs/sidegigs/T06.1/logs/T06.1_live_php_web_20261211T201421Z.*` |
+| `pm_delivery` | 0 | 26 | 23 | 2 | 1 | `docs/sidegigs/T06.1/logs/T06.1_live_pm_delivery_20261211T201515Z.*` |
+| score 20+27 | 0 | — | — | — | 0 | `docs/sidegigs/T06.1/logs/T06.1_live_score_heuristic_*`, `…_score_rest_*` |
 
 Итого в store: **47** предложений, **47** оценок (после догона), из них **26** с keyword-релевантностью к профилям (PHP/PM/delivery/…); **7** уже были в `applied_by_vacancy` основного контура.
 
-Выборки: `T06.1/sample_scored.json`, `T06.1/sample_relevant.json` (≥10 релевантных).
+Выборки: `docs/sidegigs/T06.1/sample_scored.json`, `docs/sidegigs/T06.1/sample_relevant.json` (≥10 релевантных).
 
 ## Изоляция T02.9
 
