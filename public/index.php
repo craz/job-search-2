@@ -80,6 +80,7 @@ use JobSearch\Presentation\View\VacanciesPageView;
 use JobSearch\Presentation\View\View;
 use JobSearch\Presentation\View\ViteAssets;
 use JobSearch\Application\SideGig\ListSideGigs;
+use JobSearch\Application\SideGig\GenerateSideGigReply;
 use JobSearch\Application\SideGig\PrepareSideGigReply;
 use JobSearch\Application\SideGig\SideGigAssessmentStore;
 use JobSearch\Application\SideGig\SideGigOfferStore;
@@ -407,6 +408,7 @@ if ($page === 'sidegigs' && !$wantJson && $busy === '') {
             new SideGigOfferStore($sidegigCache),
             new SideGigAssessmentStore($sidegigCache),
             $sidegigCache,
+            GenerateSideGigReply::fromConfig(Env::load($root . '/.env'), $root),
         );
         $result = $prep->prepare(
             trim((string) ($_GET['source'] ?? 'hh')),

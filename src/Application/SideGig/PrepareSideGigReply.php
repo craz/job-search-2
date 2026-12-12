@@ -3,11 +3,12 @@ declare(strict_types=1);
 
 namespace JobSearch\Application\SideGig;
 
+use JobSearch\Domain\DevAi\DevAiException;
 use JobSearch\Domain\SideGig\SideGigOfferStatus;
 use JobSearch\Infrastructure\Cache\Cache;
 
 /**
- * Подготовка черновика отклика без Playwright submit (контур sidegig).
+ * Подготовка черновика отклика через DevAI (без Playwright submit).
  * До D7 отправка на HH запрещена.
  */
 final class PrepareSideGigReply
@@ -18,6 +19,7 @@ final class PrepareSideGigReply
         private readonly SideGigOfferStore $offers,
         private readonly SideGigAssessmentStore $assessments,
         private readonly Cache $cache,
+        private readonly ?GenerateSideGigReply $generator = null,
     ) {}
 
     /**
@@ -29,43 +31,34 @@ final class PrepareSideGigReply
         if ($offer === null) {
             return ['ok' => false, 'message' => 'Предложение не найдено.', 'draft' => null];
         }
-        $assessment = $this->assessments->get($source, $externalId);
-        $questions = is_array($assessment['questions_to_client'] ?? null)
-            ? $assessment['questions_to_client']
-            : [];
-        $unknowns = is_array($assessment['unknowns'] ?? null) ? $assessment['unknowns'] : [];
-        $reason = trim((string) ($assessment['reason'] ?? ''));
+        if ($this->generator === null) {
+            return [
+                'ok' => false,
+                'message' => 'Генератор черновика не настроен (нужен DevAI).',
+                'draft' => null,
+            ];
+        }
 
-        $lines = [];
-        $lines[] = 'Здравствуйте!';
-        $lines[] = '';
-        $lines[] = 'Готов обсудить проект «' . trim((string) ($offer['title'] ?? '')) . '».';
-        if ($reason !== '') {
-            $lines[] = '';
-            $lines[] = 'Кратко по релевантности: ' . $reason;
+        $assessment = $this->assessments->get($source, $externalId);
+        try {
+            $text = $this->generator->generate($offer, $assessment);
+        } catch (DevAiException | \Throwable $e) {
+            return [
+                'ok' => false,
+                'message' => 'DevAI не смог подготовить черновик: ' . mb_substr($e->getMessage(), 0, 180),
+                'draft' => null,
+            ];
         }
-        if ($questions !== []) {
-            $lines[] = '';
-            $lines[] = 'Уточнения:';
-            foreach ($questions as $q) {
-                $lines[] = '— ' . $q;
-            }
-        }
-        if ($unknowns !== []) {
-            $lines[] = '';
-            $lines[] = 'Нужно прояснить: ' . implode('; ', $unknowns);
-        }
-        $lines[] = '';
-        $lines[] = 'С уважением';
 
         $draft = [
             'contour' => 'sidegig',
             'source' => $source,
             'external_id' => $externalId,
-            'text' => implode("\n", $lines),
+            'text' => $text,
             'prepared_at' => gmdate('c'),
             'send_enabled' => false,
             'note' => 'Отправка отключена до завершения T02.9 D7 (17.12.2026).',
+            'via' => 'devai',
         ];
 
         $entry = $this->cache->get(self::DRAFTS_KEY);
@@ -98,7 +91,7 @@ final class PrepareSideGigReply
 
         return [
             'ok' => true,
-            'message' => 'Черновик подготовлен. Отправка на HH до D7 отключена.',
+            'message' => 'Черновик подготовлен через DevAI. Отправка на HH до D7 отключена.',
             'draft' => $draft,
         ];
     }

@@ -11,7 +11,7 @@
 | Не трогаем | Делаем отдельно |
 |--|--|
 | `score_vacancy.txt`, Core `assessments` | `config/sidegigs/profiles.json`, `sidegigs_assessments` |
-| Авто-apply / apply-offer | Подготовка черновика; **send до D7 (17.12.2026) выключен** |
+| Авто-apply / apply-offer | Черновик через DevAI (`GenerateSideGigReply`); **send до D7 (17.12.2026) выключен** |
 
 Контур маркируется `contour=sidegig`. Совпадение с основной вакансией — тот же HH `external_id` / Core upsert; UI показывает «уже откликались» через `AppliedByVacancyStore`.
 
