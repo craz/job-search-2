@@ -151,6 +151,10 @@ final class GenerateSideGigReply
         $t = trim($t);
         // Срезаем случайные служебные префиксы модели.
         $t = preg_replace('/^(?:черновик|вот текст|сообщение)\s*[:\-–]?\s*/iu', '', $t) ?? $t;
+        // Хвост роутера DevAI / quota — не в письмо заказчику.
+        $t = preg_replace('/\n*---\s*\n\s*\[devai route\][\s\S]*$/u', '', $t) ?? $t;
+        $t = preg_replace('/\n*\[devai route\][\s\S]*$/u', '', $t) ?? $t;
+        $t = preg_replace('/\n*quota:\s*codex[\s\S]*$/iu', '', $t) ?? $t;
 
         return trim($t);
     }
