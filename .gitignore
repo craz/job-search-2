@@ -30,3 +30,31 @@ T01.1_reconstructed/
 T02_skills_research/
 T02.8.1_skills_research/
 T06.1/logs/
+T02.9_resume_experiment/
+T02.9*.sha256
+T02.9*_SHA256SUMS.txt
+*_SHA256SUMS.txt
+*.sha256
+**/hh_storage_state.json
+**/*storageState*.json
+**/*.api_key
+**/.devai/
+*.db
+*.db-wal
+*.db-shm
+
+# Эксперименты / артефакты приёмки (локально; не в git)
+T02.9_resume_experiment/
+T02.9*.sha256
+T02.9*_SHA256SUMS.txt
+*_SHA256SUMS.txt
+*.sha256
+
+# Browser / local DB / keys (на случай вне data/)
+**/hh_storage_state.json
+**/*storageState*.json
+**/*.api_key
+**/.devai/
+*.db
+*.db-wal
+*.db-shm
